@@ -154,37 +154,66 @@ def test_a_person_messaging_the_channel_acknowledges(db_session: Session) -> Non
     assert run_sale_alerts(db_session, slack, "C1", now=datetime(2031, 1, 1)).acknowledged == 1
 
 
-def test_acknowledged_sale_gets_dispatch_reminders_in_the_daytime(db_session: Session) -> None:
+def test_dispatch_alert_starts_three_days_later_and_repeats_until_acknowledged(
+    db_session: Session,
+) -> None:
     order = _order(db_session)
+    sold = datetime(2026, 12, 1, 14, 0)  # 09:00 in Bogotá
+    order.created_at = sold
+    db_session.commit()
     fake = _FakeSlack()
     slack = SlackClient("xoxb-test", transport=httpx.MockTransport(fake.handler))
-    t0 = datetime(2026, 12, 1, 14, 0)  # 09:00 in Bogotá
-    run_sale_alerts(db_session, slack, "C1", now=t0)
-    fake.replied.add("ts1")
-    assert run_sale_alerts(db_session, slack, "C1", now=t0 + timedelta(hours=1)).acknowledged == 1
 
-    # Within 4 hours of the last message: nothing.
-    assert run_sale_alerts(db_session, slack, "C1", now=t0 + timedelta(hours=3)).sent == 0
-    assert len(fake.posts) == 1
+    run_sale_alerts(db_session, slack, "C1", now=sold)
+    assert "Compra el producto" in fake.posts[0]
+    fake.reactions["ts1"] = "white_check_mark"  # bought
+    assert run_sale_alerts(db_session, slack, "C1", now=sold + timedelta(hours=1)).acknowledged == 1
+
+    # Nothing for 3 days.
+    two_days = run_sale_alerts(db_session, slack, "C1", now=sold + timedelta(days=2))
+    assert two_days.sent == two_days.dispatch_sent == 0
     run = run_sale_alerts(
         db_session,
         slack,
         "C1",
         deadline_for=lambda _: "2026-12-04T23:59:59",
-        now=t0 + timedelta(hours=4),
+        now=sold + timedelta(days=3),
     )
-    assert run.dispatch_reminders == 1
-    assert "Pendiente de despacho" in fake.posts[1] and "2026-12-04 23:59" in fake.posts[1]
+    assert run.dispatch_sent == 1
+    assert "Despacha la venta" in fake.posts[1] and "2026-12-04 23:59" in fake.posts[1]
 
-    # 4 hours later it's 01:00 in Bogotá: wait for the morning.
-    night = datetime(2026, 12, 2, 6, 0)
-    assert run_sale_alerts(db_session, slack, "C1", now=night).dispatch_reminders == 0
-    morning = datetime(2026, 12, 2, 12, 0)  # 07:00 in Bogotá
-    assert run_sale_alerts(db_session, slack, "C1", now=morning).dispatch_reminders == 1
+    # Hourly until acknowledged, but not at night in Bogotá.
+    later = sold + timedelta(days=3, hours=1)
+    assert run_sale_alerts(db_session, slack, "C1", now=later).dispatch_sent == 1
+    assert "Recordatorio 1: despacho pendiente" in fake.posts[2]
+    night = datetime(2026, 12, 5, 4, 0)  # 23:00 in Bogotá
+    assert run_sale_alerts(db_session, slack, "C1", now=night).dispatch_sent == 0
 
-    # Dispatched: no more reminders.
-    order.customer_shipping_status = CustomerShippingStatus.SHIPPED
-    db_session.commit()
-    later = morning + timedelta(hours=5)
-    assert run_sale_alerts(db_session, slack, "C1", now=later).dispatch_reminders == 0
+    fake.replied.add("ts3")
+    morning = datetime(2026, 12, 5, 12, 0)  # 07:00 in Bogotá
+    assert run_sale_alerts(db_session, slack, "C1", now=morning).dispatch_acknowledged == 1
+    assert (
+        run_sale_alerts(db_session, slack, "C1", now=morning + timedelta(hours=2)).dispatch_sent
+        == 0
+    )
     assert len(fake.posts) == 3
+
+
+def test_dispatch_alert_needs_its_own_acknowledgement(db_session: Session) -> None:
+    """Confirming the purchase doesn't confirm the dispatch."""
+    order = _order(db_session)
+    sold = datetime(2026, 12, 1, 14, 0)
+    order.created_at = sold
+    db_session.commit()
+    fake = _FakeSlack()
+    slack = SlackClient("xoxb-test", transport=httpx.MockTransport(fake.handler))
+    run_sale_alerts(db_session, slack, "C1", now=sold)
+    fake.channel_messages = [{"ts": "ts1.5", "user": "U1", "text": "comprado"}]
+    run_sale_alerts(db_session, slack, "C1", now=sold + timedelta(hours=1))
+
+    # The channel message was before the dispatch alert: it doesn't count.
+    fake.channel_messages = []
+    first = run_sale_alerts(db_session, slack, "C1", now=sold + timedelta(days=3))
+    assert first.dispatch_sent == 1
+    second = run_sale_alerts(db_session, slack, "C1", now=sold + timedelta(days=3, hours=1))
+    assert second.dispatch_acknowledged == 0 and second.dispatch_sent == 1

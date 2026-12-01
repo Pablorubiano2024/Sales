@@ -1,5 +1,6 @@
 """Imports new MercadoLibre sales and alerts Slack until each one gets a ✅
-(see backend/app/services/sale_alerts.py), and alerts every unanswered
+("compra", then "despacha" 3 days later; see
+backend/app/services/sale_alerts.py), and alerts every unanswered
 buyer question until it's answered (question_alerts.py). Runs inside the
 stock-check workflow. Needs SLACK_BOT_TOKEN and SLACK_SALES_CHANNEL; without them it
 only imports the sales.
@@ -43,8 +44,8 @@ def main() -> None:
                 )
                 print(
                     f"Alertas enviadas: {run.sent}  Confirmadas ✅: {run.acknowledged}  "
-                    f"Esperando: {run.waiting}  Recordatorios de despacho: "
-                    f"{run.dispatch_reminders}"
+                    f"Esperando: {run.waiting}  Alertas de despacho: {run.dispatch_sent}  "
+                    f"Despachos confirmados: {run.dispatch_acknowledged}"
                 )
                 unanswered = ml.get_unanswered_questions()
                 if unanswered is None:

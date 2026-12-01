@@ -97,6 +97,22 @@ class SaleAlert(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
+class DispatchAlert(Base):
+    """Second Slack alert for a sale: "despacha" from DISPATCH_AFTER after
+    the sale, re-sent until acknowledged (sale_alerts.py). Same columns as
+    SaleAlert (the "compra" alert); its own table so init_db's create_all
+    adds it in production without a migration."""
+
+    __tablename__ = "dispatch_alerts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    order_id: Mapped[str] = mapped_column(ForeignKey("orders.id"), unique=True, index=True)
+    message_ts: Mapped[str] = mapped_column(Text, default="[]")
+    last_sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
 class QuestionAlert(Base):
     """Slack alert for one unanswered buyer question (question_alerts.py),
     re-sent while MercadoLibre still lists it as UNANSWERED."""

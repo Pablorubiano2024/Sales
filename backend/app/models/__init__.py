@@ -14,6 +14,7 @@ from backend.app.models.marketplace_credential import MarketplaceCredential
 from backend.app.models.opportunity import Opportunity, OpportunityStatus
 from backend.app.models.order import (
     CustomerShippingStatus,
+    DispatchAlert,
     Order,
     OrderStatus,
     QuestionAlert,
@@ -39,6 +40,7 @@ __all__ = [
     "Order",
     "OrderStatus",
     "CustomerShippingStatus",
+    "DispatchAlert",
     "QuestionAlert",
     "SaleAlert",
     "LifecycleStage",

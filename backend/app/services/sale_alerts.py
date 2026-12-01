@@ -14,9 +14,9 @@ answers within 3s, and Render's free instance sleeps, so the reaction is
 read back with reactions.get instead (bot scopes chat:write +
 reactions:read).
 
-After the acknowledgement, a sale still not dispatched gets a lighter
-"pendiente de despacho" reminder (DISPATCH_REMIND_EVERY, daytime only)
-until MercadoLibre sees the package at the agency.
+That first alert is the "compra" one. A second, "despacha" alert
+(DispatchAlert) starts DISPATCH_AFTER the sale and works the same way:
+re-sent until acknowledged.
 
 A Slack failure is logged and never raised: alerts must not break the
 stock check they run inside.
@@ -36,7 +36,13 @@ from backend.app.core.config import get_settings
 from backend.app.core.logging import get_logger
 from backend.app.core.time import utcnow
 from backend.app.models.opportunity import Opportunity
-from backend.app.models.order import CustomerShippingStatus, Order, OrderStatus, SaleAlert
+from backend.app.models.order import (
+    CustomerShippingStatus,
+    DispatchAlert,
+    Order,
+    OrderStatus,
+    SaleAlert,
+)
 from backend.app.models.source import Source, SourceProduct
 
 logger = get_logger(__name__)
@@ -46,14 +52,15 @@ SLACK_API = "https://slack.com/api"
 # day. Since stock-check runs every 15 minutes for real (2026-11-25) that
 # meant 4 messages an hour; hourly is enough to not miss a sale.
 RESEND_EVERY = timedelta(hours=1)
-# Once acknowledged, a sale not yet dispatched still gets a "pendiente de
-# despacho" reminder this often, during Bogotá daytime only, until
-# MercadoLibre sees the package at the agency (order_sync marks it
-# shipped). On 2026-12-01 the Kalley sale was acknowledged and then had
-# nothing reminding to buy and dispatch it.
-DISPATCH_REMIND_EVERY = timedelta(hours=4)
+# Each sale gets two alerts, each re-sent until acknowledged: "compra"
+# right away and "despacha" DISPATCH_AFTER the sale (the listings' handling
+# time is 3 days). On 2026-12-01 the Kalley sale was acknowledged and then
+# nothing reminded to dispatch it. The dispatch alert only goes out in
+# Bogotá daytime, and stops on its own once MercadoLibre sees the package
+# at the agency (order_sync marks it shipped).
+DISPATCH_AFTER = timedelta(days=3)
 BOGOTA_UTC_OFFSET = timedelta(hours=-5)
-DISPATCH_REMIND_HOURS = range(7, 21)  # local hours 07:00-20:59
+DISPATCH_HOURS = range(7, 21)  # local hours 07:00-20:59
 ORDER_URL = "https://www.mercadolibre.com.co/ventas/{order_id}/detalle"
 
 
@@ -121,7 +128,8 @@ class AlertRun:
     sent: int = 0
     acknowledged: int = 0
     waiting: int = 0
-    dispatch_reminders: int = 0
+    dispatch_sent: int = 0
+    dispatch_acknowledged: int = 0
 
 
 def _source_url(db: Session, order: Order) -> str | None:
@@ -150,20 +158,26 @@ def _cop(value: object) -> str:
     return f"${value:,.0f}".replace(",", ".")
 
 
+def _deadline_line(deadline: str | None) -> list[str]:
+    if not deadline:
+        return []
+    return [f"⏰ Entregar a Mercado Envíos antes de: {deadline[:16].replace('T', ' ')}"]
+
+
 def alert_text(db: Session, order: Order, deadline: str | None, reminder: int) -> str:
+    """The "compra" alert."""
     title = (
-        "🛒 *¡Nueva venta!*"
+        "🛒 *¡Nueva venta! Compra el producto*"
         if reminder == 0
-        else f"🔔 *Recordatorio {reminder}: venta sin confirmar*"
+        else f"🔔 *Recordatorio {reminder}: compra pendiente*"
     )
     lines = [
         title,
         f"*{order.product.name}*",
         f"Venta {_cop(order.selling_price)} · compra {_cop(order.supplier_price)} · "
         f"ganancia neta ≈ {_cop(order.expected_profit)}",
+        *_deadline_line(deadline),
     ]
-    if deadline:
-        lines.append(f"⏰ Entregar a Mercado Envíos antes de: {deadline[:16].replace('T', ' ')}")
     source_url = _source_url(db, order)
     if source_url:
         lines.append(f"Comprar en: {source_url}")
@@ -172,51 +186,68 @@ def alert_text(db: Session, order: Order, deadline: str | None, reminder: int) -
     if order.marketplace_order_id:
         lines.append(f"Venta: {ORDER_URL.format(order_id=order.marketplace_order_id)}")
     lines.append(
-        "Reacciona con ✅, responde en el hilo o escribe en el canal "
-        "para dejar de recibir recordatorios."
+        "Cuando lo hayas comprado: reacciona con ✅, responde en el hilo o escribe en el canal."
     )
     return "\n".join(lines)
 
 
-def dispatch_reminder_text(db: Session, order: Order, deadline: str | None) -> str:
-    lines = [
-        "📦 *Pendiente de despacho*",
-        f"*{order.product.name}*",
-    ]
-    if deadline:
-        lines.append(f"⏰ Entregar a Mercado Envíos antes de: {deadline[:16].replace('T', ' ')}")
-    source_url = _source_url(db, order)
-    if source_url:
-        lines.append(f"Comprar en: {source_url}")
-    if _pays_with_cmr(db, order):
-        lines.append("💳 Paga con tu tarjeta Falabella: el costo asume el precio CMR.")
+def dispatch_text(db: Session, order: Order, deadline: str | None, reminder: int) -> str:
+    """The "despacha" alert."""
+    title = (
+        "📦 *Despacha la venta*"
+        if reminder == 0
+        else f"🔔 *Recordatorio {reminder}: despacho pendiente*"
+    )
+    lines = [title, f"*{order.product.name}*", *_deadline_line(deadline)]
     if order.marketplace_order_id:
         lines.append(f"Venta: {ORDER_URL.format(order_id=order.marketplace_order_id)}")
     lines.append(
-        "Este recordatorio para solo cuando MercadoLibre registre el paquete en la agencia."
+        "Cuando lo entregues en la agencia: reacciona con ✅, responde en el hilo "
+        "o escribe en el canal."
     )
     return "\n".join(lines)
 
 
-def _remind_dispatch(
+def _run_alert(
     db: Session,
     slack: SlackClient,
     channel: str,
     order: Order,
-    alert: SaleAlert,
+    alert: SaleAlert | DispatchAlert,
+    text: Callable[[Session, Order, str | None, int], str],
     deadline_for: Callable[[str], str | None],
     now: datetime,
-) -> bool:
-    if (now + BOGOTA_UTC_OFFSET).hour not in DISPATCH_REMIND_HOURS:
-        return False
-    if alert.last_sent_at is not None and now - alert.last_sent_at < DISPATCH_REMIND_EVERY:
-        return False
+) -> str | None:
+    """One step of an alert that repeats until acknowledged. Returns
+    "acknowledged", "waiting", "sent" or None (done before, or Slack failed)."""
+    if alert.acknowledged_at is not None:
+        return None
+    sent_ts: list[str] = jsonlib.loads(alert.message_ts or "[]")
+    if any(slack.is_acknowledged(channel, ts) for ts in sent_ts) or (
+        sent_ts and slack.has_human_message_after(channel, sent_ts[0])
+    ):
+        alert.acknowledged_at = now
+        db.commit()
+        return "acknowledged"
+    if alert.last_sent_at is not None and now - alert.last_sent_at < RESEND_EVERY:
+        return "waiting"
     deadline = deadline_for(order.marketplace_order_id) if order.marketplace_order_id else None
-    if slack.post(channel, dispatch_reminder_text(db, order, deadline)) is None:
-        return False
+    ts = slack.post(channel, text(db, order, deadline, len(sent_ts)))
+    if ts is None:
+        db.commit()
+        return None
+    alert.message_ts = jsonlib.dumps([*sent_ts, ts])
     alert.last_sent_at = now
     db.commit()
-    return True
+    return "sent"
+
+
+def _dispatch_due(order: Order, now: datetime) -> bool:
+    return (
+        order.created_at is not None
+        and now >= order.created_at + DISPATCH_AFTER
+        and (now + BOGOTA_UTC_OFFSET).hour in DISPATCH_HOURS
+    )
 
 
 def run_sale_alerts(
@@ -244,28 +275,25 @@ def run_sale_alerts(
         if alert is None:
             alert = SaleAlert(order_id=order.id)
             db.add(alert)
-        if alert.acknowledged_at is not None:
-            if _remind_dispatch(db, slack, channel, order, alert, deadline_for, now):
-                result.dispatch_reminders += 1
-            continue
-        sent_ts: list[str] = jsonlib.loads(alert.message_ts or "[]")
-        if any(slack.is_acknowledged(channel, ts) for ts in sent_ts) or (
-            sent_ts and slack.has_human_message_after(channel, sent_ts[0])
-        ):
-            alert.acknowledged_at = now
-            db.commit()
+        outcome = _run_alert(db, slack, channel, order, alert, alert_text, deadline_for, now)
+        if outcome == "sent":
+            result.sent += 1
+        elif outcome == "acknowledged":
             result.acknowledged += 1
-            continue
-        if alert.last_sent_at is not None and now - alert.last_sent_at < RESEND_EVERY:
+        elif outcome == "waiting":
             result.waiting += 1
-            continue
-        deadline = deadline_for(order.marketplace_order_id) if order.marketplace_order_id else None
-        ts = slack.post(channel, alert_text(db, order, deadline, reminder=len(sent_ts)))
-        if ts is None:
-            db.commit()
-            continue
-        alert.message_ts = jsonlib.dumps([*sent_ts, ts])
-        alert.last_sent_at = now
-        db.commit()
-        result.sent += 1
+
+        dispatch = db.query(DispatchAlert).filter_by(order_id=order.id).first()
+        if dispatch is None:
+            if not _dispatch_due(order, now):
+                continue
+            dispatch = DispatchAlert(order_id=order.id)
+            db.add(dispatch)
+        elif dispatch.acknowledged_at is None and not _dispatch_due(order, now):
+            continue  # night time: resume in the morning
+        outcome = _run_alert(db, slack, channel, order, dispatch, dispatch_text, deadline_for, now)
+        if outcome == "sent":
+            result.dispatch_sent += 1
+        elif outcome == "acknowledged":
+            result.dispatch_acknowledged += 1
     return result
