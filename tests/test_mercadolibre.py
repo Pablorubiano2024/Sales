@@ -488,3 +488,32 @@ def test_unanswered_questions_skip_ones_the_buyer_deleted(
         questions = adapter.get_unanswered_questions()
     assert questions is not None
     assert [q["id"] for q in questions] == [2]
+
+
+@pytest.mark.parametrize(
+    ("status", "substatus", "expected"),
+    [
+        ("ready_to_ship", "picked_up", "handed_over"),
+        ("ready_to_ship", "dropped_off", "handed_over"),
+        ("ready_to_ship", "ready_to_print", "ready_to_ship"),
+        ("pending", "manufacturing", "pending"),
+        ("shipped", None, "shipped"),
+    ],
+)
+def test_get_shipment_status_reports_a_package_left_at_the_agency(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    status: str,
+    substatus: str | None,
+    expected: str,
+) -> None:
+    monkeypatch.setattr(ml_module, "get_settings", lambda: FAKE_SETTINGS)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/shipments/48658863995"
+        return httpx.Response(200, json={"status": status, "substatus": substatus})
+
+    with MercadoLibreAdapter(db_session, transport=httpx.MockTransport(handler)) as adapter:
+        adapter._authenticated = True  # noqa: SLF001
+        adapter._access_token = "tok"  # noqa: SLF001
+        assert adapter.get_shipment_status(48658863995) == expected

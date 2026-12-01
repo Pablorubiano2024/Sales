@@ -76,7 +76,7 @@ def _refresh_status(
     status = adapter.get_shipment_status(shipment_id) if shipment_id else None
     if status == "delivered":
         mark_completed(db, order)
-    elif status == "shipped":
+    elif status in ("shipped", "handed_over"):
         if order.customer_shipping_status == CustomerShippingStatus.NOT_SHIPPED:
             mark_shipped(db, order)
 

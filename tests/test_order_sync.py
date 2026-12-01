@@ -276,6 +276,17 @@ def test_run_order_sync_marks_a_recorded_sale_shipped(db_session: Session) -> No
     assert order.customer_shipping_status == CustomerShippingStatus.SHIPPED
 
 
+def test_run_order_sync_marks_a_sale_left_at_the_agency_shipped(db_session: Session) -> None:
+    order = _recorded_sale(db_session)
+    adapter = MagicMock()
+    adapter.get_orders.return_value = [_sale_info()]
+    adapter.get_shipment_status.return_value = "handed_over"
+
+    run_order_sync(db_session, adapter)
+    assert order.customer_shipping_status == CustomerShippingStatus.SHIPPED
+    assert order.status != OrderStatus.COMPLETED
+
+
 def test_run_order_sync_completes_a_delivered_sale(db_session: Session) -> None:
     order = _recorded_sale(db_session)
     adapter = MagicMock()

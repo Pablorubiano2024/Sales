@@ -14,6 +14,10 @@ answers within 3s, and Render's free instance sleeps, so the reaction is
 read back with reactions.get instead (bot scopes chat:write +
 reactions:read).
 
+After the acknowledgement, a sale still not dispatched gets a lighter
+"pendiente de despacho" reminder (DISPATCH_REMIND_EVERY, daytime only)
+until MercadoLibre sees the package at the agency.
+
 A Slack failure is logged and never raised: alerts must not break the
 stock check they run inside.
 """
@@ -42,6 +46,14 @@ SLACK_API = "https://slack.com/api"
 # day. Since stock-check runs every 15 minutes for real (2026-11-25) that
 # meant 4 messages an hour; hourly is enough to not miss a sale.
 RESEND_EVERY = timedelta(hours=1)
+# Once acknowledged, a sale not yet dispatched still gets a "pendiente de
+# despacho" reminder this often, during Bogotá daytime only, until
+# MercadoLibre sees the package at the agency (order_sync marks it
+# shipped). On 2026-12-01 the Kalley sale was acknowledged and then had
+# nothing reminding to buy and dispatch it.
+DISPATCH_REMIND_EVERY = timedelta(hours=4)
+BOGOTA_UTC_OFFSET = timedelta(hours=-5)
+DISPATCH_REMIND_HOURS = range(7, 21)  # local hours 07:00-20:59
 ORDER_URL = "https://www.mercadolibre.com.co/ventas/{order_id}/detalle"
 
 
@@ -109,6 +121,7 @@ class AlertRun:
     sent: int = 0
     acknowledged: int = 0
     waiting: int = 0
+    dispatch_reminders: int = 0
 
 
 def _source_url(db: Session, order: Order) -> str | None:
@@ -165,6 +178,47 @@ def alert_text(db: Session, order: Order, deadline: str | None, reminder: int) -
     return "\n".join(lines)
 
 
+def dispatch_reminder_text(db: Session, order: Order, deadline: str | None) -> str:
+    lines = [
+        "📦 *Pendiente de despacho*",
+        f"*{order.product.name}*",
+    ]
+    if deadline:
+        lines.append(f"⏰ Entregar a Mercado Envíos antes de: {deadline[:16].replace('T', ' ')}")
+    source_url = _source_url(db, order)
+    if source_url:
+        lines.append(f"Comprar en: {source_url}")
+    if _pays_with_cmr(db, order):
+        lines.append("💳 Paga con tu tarjeta Falabella: el costo asume el precio CMR.")
+    if order.marketplace_order_id:
+        lines.append(f"Venta: {ORDER_URL.format(order_id=order.marketplace_order_id)}")
+    lines.append(
+        "Este recordatorio para solo cuando MercadoLibre registre el paquete en la agencia."
+    )
+    return "\n".join(lines)
+
+
+def _remind_dispatch(
+    db: Session,
+    slack: SlackClient,
+    channel: str,
+    order: Order,
+    alert: SaleAlert,
+    deadline_for: Callable[[str], str | None],
+    now: datetime,
+) -> bool:
+    if (now + BOGOTA_UTC_OFFSET).hour not in DISPATCH_REMIND_HOURS:
+        return False
+    if alert.last_sent_at is not None and now - alert.last_sent_at < DISPATCH_REMIND_EVERY:
+        return False
+    deadline = deadline_for(order.marketplace_order_id) if order.marketplace_order_id else None
+    if slack.post(channel, dispatch_reminder_text(db, order, deadline)) is None:
+        return False
+    alert.last_sent_at = now
+    db.commit()
+    return True
+
+
 def run_sale_alerts(
     db: Session,
     slack: SlackClient,
@@ -191,6 +245,8 @@ def run_sale_alerts(
             alert = SaleAlert(order_id=order.id)
             db.add(alert)
         if alert.acknowledged_at is not None:
+            if _remind_dispatch(db, slack, channel, order, alert, deadline_for, now):
+                result.dispatch_reminders += 1
             continue
         sent_ts: list[str] = jsonlib.loads(alert.message_ts or "[]")
         if any(slack.is_acknowledged(channel, ts) for ts in sent_ts) or (

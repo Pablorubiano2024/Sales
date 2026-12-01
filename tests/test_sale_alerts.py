@@ -152,3 +152,39 @@ def test_a_person_messaging_the_channel_acknowledges(db_session: Session) -> Non
     assert run_sale_alerts(db_session, slack, "C1", now=datetime(2030, 1, 1)).acknowledged == 0
     fake.channel_messages.append({"ts": "ts10", "user": "U1", "text": ":white_check_mark:"})
     assert run_sale_alerts(db_session, slack, "C1", now=datetime(2031, 1, 1)).acknowledged == 1
+
+
+def test_acknowledged_sale_gets_dispatch_reminders_in_the_daytime(db_session: Session) -> None:
+    order = _order(db_session)
+    fake = _FakeSlack()
+    slack = SlackClient("xoxb-test", transport=httpx.MockTransport(fake.handler))
+    t0 = datetime(2026, 12, 1, 14, 0)  # 09:00 in Bogotá
+    run_sale_alerts(db_session, slack, "C1", now=t0)
+    fake.replied.add("ts1")
+    assert run_sale_alerts(db_session, slack, "C1", now=t0 + timedelta(hours=1)).acknowledged == 1
+
+    # Within 4 hours of the last message: nothing.
+    assert run_sale_alerts(db_session, slack, "C1", now=t0 + timedelta(hours=3)).sent == 0
+    assert len(fake.posts) == 1
+    run = run_sale_alerts(
+        db_session,
+        slack,
+        "C1",
+        deadline_for=lambda _: "2026-12-04T23:59:59",
+        now=t0 + timedelta(hours=4),
+    )
+    assert run.dispatch_reminders == 1
+    assert "Pendiente de despacho" in fake.posts[1] and "2026-12-04 23:59" in fake.posts[1]
+
+    # 4 hours later it's 01:00 in Bogotá: wait for the morning.
+    night = datetime(2026, 12, 2, 6, 0)
+    assert run_sale_alerts(db_session, slack, "C1", now=night).dispatch_reminders == 0
+    morning = datetime(2026, 12, 2, 12, 0)  # 07:00 in Bogotá
+    assert run_sale_alerts(db_session, slack, "C1", now=morning).dispatch_reminders == 1
+
+    # Dispatched: no more reminders.
+    order.customer_shipping_status = CustomerShippingStatus.SHIPPED
+    db_session.commit()
+    later = morning + timedelta(hours=5)
+    assert run_sale_alerts(db_session, slack, "C1", now=later).dispatch_reminders == 0
+    assert len(fake.posts) == 3

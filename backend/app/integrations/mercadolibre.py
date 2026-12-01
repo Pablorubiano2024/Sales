@@ -92,6 +92,11 @@ def with_standard_terms(sale_terms: list[dict[str, Any]] | None) -> list[dict[st
     return [*others, *(dict(term) for term in STANDARD_TERMS.values())]
 
 
+# ready_to_ship substatuses meaning the seller already left the package at
+# the agency (get_shipment_status).
+HANDED_OVER_SUBSTATUSES = {"dropped_off", "picked_up", "in_hub"}
+
+
 class MercadoLibreAdapter(MarketplaceAdapter):
     """Adapter for MercadoLibre Colombia. Requires a `db.Session` because,
     unlike a stateless API-key source like CJdropshipping, it has to load
@@ -456,11 +461,20 @@ class MercadoLibreAdapter(MarketplaceAdapter):
 
     def get_shipment_status(self, shipment_id: int | str) -> str | None:
         """GET /shipments/{id} `status`: pending, handling, ready_to_ship,
-        shipped, delivered, not_delivered, cancelled. None on failure."""
+        shipped, delivered, not_delivered, cancelled. None on failure.
+
+        A package already left at the Mercado Envíos agency stays
+        ready_to_ship (substatus dropped_off / picked_up / in_hub) until the
+        carrier moves it, often 2 days later; that's reported as
+        "handed_over" because our part is done (2026-11-28 cafetera:
+        dropped off, still ready_to_ship/picked_up on 12-01)."""
         response = self._client.get(f"/shipments/{shipment_id}", headers=self._auth_headers())
         if response.status_code != 200:
             return None
-        status = response.json().get("status")
+        data = response.json()
+        status = data.get("status")
+        if status == "ready_to_ship" and data.get("substatus") in HANDED_OVER_SUBSTATUSES:
+            return "handed_over"
         return status if isinstance(status, str) else None
 
     def get_dispatch_deadline(self, order_id: str) -> str | None:
