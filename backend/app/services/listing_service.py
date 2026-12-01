@@ -19,8 +19,9 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from backend.app.core.logging import get_logger
+from backend.app.core.time import utcnow
 from backend.app.integrations.mercadolibre import MercadoLibreAdapter
-from backend.app.models.marketplace import ListingStatus, MarketplaceProduct
+from backend.app.models.marketplace import ListingPause, ListingStatus, MarketplaceProduct
 
 logger = get_logger(__name__)
 
@@ -137,13 +138,27 @@ def repair_stuck_pictures(
 
 
 def pause_listing(
-    db: Session, adapter: MercadoLibreAdapter, record: MarketplaceProduct, reason: str
+    db: Session,
+    adapter: MercadoLibreAdapter,
+    record: MarketplaceProduct,
+    reason: str,
+    *,
+    for_competitor: bool = False,
 ) -> None:
-    """No-op if there's nothing real published yet."""
+    """No-op if there's nothing real published yet. The reason is kept
+    (ListingPause) so reactivation knows whether it needs competitor
+    prices."""
     if record.external_id is None or record.status == ListingStatus.PAUSED:
         return
     adapter.update_listing(record.external_id, status="paused")
     record.status = ListingStatus.PAUSED
+    pause = db.query(ListingPause).filter_by(marketplace_product_id=record.id).first()
+    if pause is None:
+        pause = ListingPause(marketplace_product_id=record.id)
+        db.add(pause)
+    pause.reason = reason[:300]
+    pause.for_competitor = for_competitor
+    pause.paused_at = utcnow()
     db.commit()
     logger.info("Paused ML item=%s (product=%s): %s", record.external_id, record.product_id, reason)
 

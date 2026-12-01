@@ -66,7 +66,11 @@ it has a buy source as above, still has MercadoLibre stock, no other
 live listing of ours sells the same product (same product row or same
 catalog product — MercadoLibre penalizes duplicates; the Imusa Mega 7.5L
 and Esencial 3.2L each have a paused twin), and the price decision clears
-the floor (no same-product competitor below it).
+the floor (no same-product competitor below it). When competitor
+prices can't be read (MercadoLibre 403 since 2026-11-23), a listing we
+paused for its source store, or that sold out, still comes back at the
+floor like an active one; one paused for a cheaper competitor waits
+(`needs_competitor_check`).
 Same gate as an active listing, so a pause is no longer one-way
 (2026-10-15: Quick 3.5L, 2nd most visited, stayed off after a one-off
 source fetch failure; Digital 8L's buy price dropped 359,900 -> 199,900
@@ -97,7 +101,12 @@ from backend.app.integrations.mercadolibre import (
     with_standard_terms,
 )
 from backend.app.jobs.discovery import build_sku
-from backend.app.models.marketplace import ListingCatalogMatch, ListingStatus, MarketplaceProduct
+from backend.app.models.marketplace import (
+    ListingCatalogMatch,
+    ListingPause,
+    ListingStatus,
+    MarketplaceProduct,
+)
 from backend.app.models.opportunity import Opportunity, OpportunityStatus
 from backend.app.models.source import Source, SourceProduct
 from backend.app.services import category_lookup, listing_service
@@ -296,6 +305,19 @@ def reactivation_blocker(item: dict, keys: set[str], live_keys: set[str]) -> str
     if keys & live_keys:
         return "ya hay otro aviso activo del mismo producto"
     return None
+
+
+def needs_competitor_check(db: Session, listing: MarketplaceProduct, item: dict) -> bool:
+    """Whether reactivating this paused listing needs competitor prices.
+    Not when it sold out (it was live and competitive) or we paused it for
+    its source store, not for a cheaper competitor: then the same rule as
+    an active listing whose competitors are unknown applies (kept at the
+    floor). A pause with no recorded reason (before ListingPause) needs
+    them, to be safe."""
+    if item.get("sub_status") == ["out_of_stock"]:
+        return False
+    pause = db.query(ListingPause).filter_by(marketplace_product_id=listing.id).first()
+    return pause is None or pause.for_competitor
 
 
 def completed_sales(ml: MercadoLibreAdapter) -> int | None:
@@ -591,7 +613,12 @@ def optimize_listing(
             )
             db.commit()
     competitors = _competitor_prices(ml, known_catalogs)
-    if is_paused and known_catalogs and competitors is None:
+    if (
+        is_paused
+        and known_catalogs
+        and competitors is None
+        and needs_competitor_check(db, listing, item)
+    ):
         result.skipped = "sigue pausado: no se pudo consultar la competencia"
         return result
     current = Decimal(str(item["price"]))
@@ -618,7 +645,9 @@ def optimize_listing(
         result.actions.append(f"PAUSAR: {decision.reason}")
         result.paused = True
         if apply:
-            listing_service.pause_listing(db, ml, listing, reason=decision.reason)
+            listing_service.pause_listing(
+                db, ml, listing, reason=decision.reason, for_competitor=True
+            )
         return result
 
     assert decision.price is not None

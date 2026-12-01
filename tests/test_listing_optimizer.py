@@ -6,13 +6,15 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from decimal import Decimal
+from unittest.mock import MagicMock
 
 from sqlalchemy.orm import Session
 
-from backend.app.models.marketplace import Marketplace
+from backend.app.models.marketplace import ListingStatus, Marketplace, MarketplaceProduct
 from backend.app.models.opportunity import Opportunity, OpportunityStatus
 from backend.app.models.product import Product
 from backend.app.models.source import Source, SourceProduct, SourceType
+from backend.app.services import listing_service
 from backend.app.services.listing_optimizer import (
     PriceDecision,
     _competitor_prices,
@@ -26,6 +28,7 @@ from backend.app.services.listing_optimizer import (
     is_origin_opportunity,
     listing_keys,
     minimum_profitable_price,
+    needs_competitor_check,
     reactivation_blocker,
     round_price_down,
     round_price_up,
@@ -360,3 +363,44 @@ def test_minimum_profitable_price_can_also_clear_a_margin() -> None:
     profit = floor - D("300000") - fee(floor) - D("15000")
     assert profit / floor >= D("0.20")
     assert profit >= D("90000")
+
+
+def test_reactivation_without_competitor_prices_depends_on_why_we_paused(
+    db_session: Session,
+) -> None:
+    marketplace = Marketplace(name="MercadoLibre Colombia")
+    product = Product(sku="PAUSE-1", name="Audífonos")
+    db_session.add_all([marketplace, product])
+    db_session.commit()
+
+    def listing(external_id: str) -> MarketplaceProduct:
+        record = MarketplaceProduct(
+            marketplace_id=marketplace.id,
+            product_id=product.id,
+            external_id=external_id,
+            selling_price=D("218900"),
+            status=ListingStatus.ACTIVE,
+        )
+        db_session.add(record)
+        db_session.commit()
+        return record
+
+    ml = MagicMock()
+    paused_by_us = {"sub_status": ["paused_by_seller"]}
+    by_source, by_competitor, unknown, sold_out = (
+        listing("MCO1"),
+        listing("MCO2"),
+        listing("MCO3"),
+        listing("MCO4"),
+    )
+    listing_service.pause_listing(db_session, ml, by_source, "fuente de origen sin stock")
+    listing_service.pause_listing(
+        db_session, ml, by_competitor, "competidor más barato", for_competitor=True
+    )
+
+    assert not needs_competitor_check(db_session, by_source, paused_by_us)
+    assert needs_competitor_check(db_session, by_competitor, paused_by_us)
+    # Paused before reasons were recorded: stay safe.
+    assert needs_competitor_check(db_session, unknown, paused_by_us)
+    assert not needs_competitor_check(db_session, sold_out, {"sub_status": ["out_of_stock"]})
+    ml.update_listing.assert_called_with("MCO2", status="paused")

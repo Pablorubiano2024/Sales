@@ -6,6 +6,7 @@ from backend.app.models.listing_draft import ListingDraft, ListingDraftStatus
 from backend.app.models.market_gap import MarketGapEvent, MarketGapEventType, MarketGapSnapshot
 from backend.app.models.marketplace import (
     ListingCatalogMatch,
+    ListingPause,
     ListingStatus,
     Marketplace,
     MarketplaceProduct,
@@ -32,6 +33,7 @@ __all__ = [
     "Marketplace",
     "MarketplaceProduct",
     "ListingCatalogMatch",
+    "ListingPause",
     "MarketplaceCredential",
     "ListingStatus",
     "PriceHistory",

@@ -87,3 +87,23 @@ class ListingCatalogMatch(Base):
     )
     catalog_product_id: Mapped[str] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class ListingPause(Base):
+    """Why we last paused a listing (listing_service.pause_listing).
+    Needed since 2026-11-23, when MercadoLibre started refusing
+    /products/{id}/items: without competitor prices a paused listing
+    could never come back, even one paused only because its source store
+    briefly ran out of stock (16 listings by 2026-12-01). A pause for a
+    cheaper competitor (`for_competitor`) still needs competitor prices to
+    be undone."""
+
+    __tablename__ = "listing_pauses"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    marketplace_product_id: Mapped[str] = mapped_column(
+        ForeignKey("marketplace_products.id"), unique=True, index=True
+    )
+    reason: Mapped[str] = mapped_column(String(300))
+    for_competitor: Mapped[bool] = mapped_column(Boolean, default=False)
+    paused_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
