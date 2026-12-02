@@ -14,7 +14,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Numeric, String, Text
+from sqlalchemy import DateTime, Enum, ForeignKey, Integer, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.core.database import Base
@@ -58,6 +58,9 @@ class Order(Base):
         ForeignKey("opportunities.id"), nullable=True
     )
 
+    # Units in this sale (listings offer 2 since 2026-12-02). selling_price
+    # and supplier_price are totals for all of them.
+    quantity: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     selling_price: Mapped[Decimal] = mapped_column(Numeric(14, 2))
     supplier_price: Mapped[Decimal] = mapped_column(Numeric(14, 2))
     marketplace_fees: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)

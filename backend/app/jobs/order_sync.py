@@ -121,6 +121,7 @@ def run_order_sync(db: Session, adapter: MercadoLibreAdapter, since: str | None 
             shipping_cost=shipping,
             marketplace_order_id=order_info.external_id,
             opportunity_id=_resolve_opportunity_id(db, listing),
+            quantity=order_info.quantity,
         )
         created += 1
         logger.info(

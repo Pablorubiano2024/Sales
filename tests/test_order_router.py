@@ -218,3 +218,22 @@ def test_create_order_from_sale_computes_real_time_to_sale_from_found_event(
     )
     assert event.time_to_sale_minutes is not None
     assert 2870 <= event.time_to_sale_minutes <= 2890  # ~2 days, small test-runtime slack
+
+
+def test_create_order_from_sale_buys_every_unit_sold(db_session: Session) -> None:
+    product = _make_product(db_session)
+    _make_source_product(db_session, product, source_name="Falabella", price=Decimal("100000"))
+
+    order = create_order_from_sale(
+        db_session,
+        product_id=product.id,
+        selling_price=Decimal("400000"),
+        marketplace_order_id="ML-ORDER-2U",
+        marketplace_fees=Decimal("40000"),
+        shipping_cost=Decimal("10000"),
+        quantity=2,
+    )
+
+    assert order.quantity == 2
+    assert order.supplier_price == Decimal("200000")
+    assert order.expected_profit == Decimal("150000.00")

@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from backend.app.core.logging import get_logger
 from backend.app.core.time import utcnow
-from backend.app.integrations.mercadolibre import MercadoLibreAdapter
+from backend.app.integrations.mercadolibre import LISTING_QUANTITY, MercadoLibreAdapter
 from backend.app.models.marketplace import ListingPause, ListingStatus, MarketplaceProduct
 
 logger = get_logger(__name__)
@@ -168,8 +168,8 @@ def activate_listing(db: Session, adapter: MercadoLibreAdapter, record: Marketpl
     ROI-gated reactivation)."""
     if record.external_id is None:
         return
-    # A sold-out item comes back with 0 units; we always list one at a time.
-    adapter.update_listing(record.external_id, status="active", available_quantity=1)
+    # A sold-out item comes back with 0 units.
+    adapter.update_listing(record.external_id, status="active", available_quantity=LISTING_QUANTITY)
     record.status = ListingStatus.ACTIVE
     db.commit()
     logger.info("Reactivated ML item=%s (product=%s)", record.external_id, record.product_id)

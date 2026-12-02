@@ -155,6 +155,11 @@ def alert_text(db: Session, order: Order, deadline: str | None, reminder: int) -
     lines = [
         title,
         f"*{order.product.name}*",
+        *(
+            [f"📦 *{order.quantity} unidades: compra {order.quantity}*"]
+            if order.quantity > 1
+            else []
+        ),
         f"Venta {_cop(order.selling_price)} · compra {_cop(order.supplier_price)} · "
         f"ganancia neta ≈ {_cop(order.expected_profit)}",
         *_deadline_line(deadline),
@@ -177,7 +182,10 @@ def dispatch_text(db: Session, order: Order, deadline: str | None, reminder: int
         if reminder == 0
         else f"🔔 *Recordatorio {reminder}: despacho pendiente*"
     )
-    lines = [title, f"*{order.product.name}*", *_deadline_line(deadline)]
+    lines = [title, f"*{order.product.name}*"]
+    if order.quantity > 1:
+        lines.append(f"{order.quantity} unidades")
+    lines.extend(_deadline_line(deadline))
     if order.marketplace_order_id:
         lines.append(f"Venta: {ORDER_URL.format(order_id=order.marketplace_order_id)}")
     lines.append(

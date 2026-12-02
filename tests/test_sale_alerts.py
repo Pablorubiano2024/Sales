@@ -224,3 +224,10 @@ def test_each_sale_needs_its_own_reaction(db_session: Session) -> None:
     fake.acked.add("ts1")
     run = run_sale_alerts(db_session, slack, "C1", now=later(2))
     assert run.acknowledged == 1 and run.sent == 1
+
+
+def test_alert_says_how_many_units_to_buy(db_session: Session) -> None:
+    order = _order(db_session)
+    assert "unidades" not in alert_text(db_session, order, None, reminder=0)
+    order.quantity = 2
+    assert "2 unidades: compra 2" in alert_text(db_session, order, None, reminder=0)

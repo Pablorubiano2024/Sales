@@ -113,6 +113,7 @@ def create_order_from_sale(
     marketplace_fees: Decimal = Decimal("0"),
     shipping_cost: Decimal = Decimal("0"),
     other_costs: Decimal = Decimal("0"),
+    quantity: int = 1,
 ) -> Order:
     """Sandbox mode: records a real marketplace sale as an internal Order
     and picks the best real supplier for it — never touches the
@@ -125,7 +126,8 @@ def create_order_from_sale(
             return existing
 
     choice = select_best_supplier(db, product_id)
-    supplier_price = choice.source_product.current_price if choice is not None else Decimal("0")
+    unit_cost = choice.source_product.current_price if choice is not None else Decimal("0")
+    supplier_price = unit_cost * quantity
 
     net_profit = calculate_net_profit(
         selling_price,
@@ -141,6 +143,7 @@ def create_order_from_sale(
         marketplace_order_id=marketplace_order_id,
         product_id=product_id,
         opportunity_id=opportunity_id,
+        quantity=quantity,
         selling_price=selling_price,
         supplier_price=supplier_price,
         marketplace_fees=marketplace_fees,

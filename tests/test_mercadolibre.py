@@ -517,3 +517,34 @@ def test_get_shipment_status_reports_a_package_left_at_the_agency(
         adapter._authenticated = True  # noqa: SLF001
         adapter._access_token = "tok"  # noqa: SLF001
         assert adapter.get_shipment_status(48658863995) == expected
+
+
+@pytest.mark.parametrize(
+    ("status_code", "body", "expected"),
+    [
+        (
+            200,
+            {"status": "with_benchmark_high", "lowest_price": {"amount": 314597}},
+            Decimal("314597"),
+        ),
+        (200, {"status": "no_benchmark_ok", "lowest_price": {"amount": 300000}}, None),
+        (404, {"message": "not found"}, None),
+    ],
+)
+def test_get_price_benchmark(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    status_code: int,
+    body: dict,
+    expected: Decimal | None,
+) -> None:
+    monkeypatch.setattr(ml_module, "get_settings", lambda: FAKE_SETTINGS)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/suggestions/items/MCO4670160236/details"
+        return httpx.Response(status_code, json=body)
+
+    with MercadoLibreAdapter(db_session, transport=httpx.MockTransport(handler)) as adapter:
+        adapter._authenticated = True  # noqa: SLF001
+        adapter._access_token = "tok"  # noqa: SLF001
+        assert adapter.get_price_benchmark("MCO4670160236") == expected

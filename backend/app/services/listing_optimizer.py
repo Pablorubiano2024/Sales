@@ -21,6 +21,9 @@ Per active listing:
        If even the floor can't beat them, the listing is paused (it can't
        compete profitably — same call the user approved for the Xiaomi
        Watch 5 Active on 2026-10-09).
+       When that's unavailable (403 since 2026-11-23), MercadoLibre's
+       price benchmark for the item itself (get_price_benchmark) counts as
+       the cheapest competitor, when it has one.
      - no confirmed competitor: keep the current price (raised to the
        floor if it fell below it). Never lowered on an estimate alone.
      Either way never below the floor.
@@ -96,6 +99,7 @@ from backend.app.core.logging import get_logger
 from backend.app.core.time import utcnow
 from backend.app.integrations.mercadolibre import (
     HANDLING_TIME,
+    LISTING_QUANTITY,
     WARRANTY,
     MercadoLibreAdapter,
     with_standard_terms,
@@ -613,6 +617,11 @@ def optimize_listing(
             )
             db.commit()
     competitors = _competitor_prices(ml, known_catalogs)
+    if competitors is None:
+        # MercadoLibre's own price benchmark for this item, when it has one.
+        benchmark = ml.get_price_benchmark(listing.external_id)
+        if benchmark is not None:
+            competitors = [benchmark]
     if (
         is_paused
         and known_catalogs
@@ -680,6 +689,11 @@ def optimize_listing(
         )
         if apply:
             listing_service.update_listing_price(db, ml, listing, new_price)
+
+    if not is_paused and 0 < int(item.get("available_quantity") or 0) < LISTING_QUANTITY:
+        result.actions.append(f"stock {item['available_quantity']} → {LISTING_QUANTITY}")
+        if apply:
+            ml.update_listing(listing.external_id, available_quantity=LISTING_QUANTITY)
 
     if is_paused:
         result.actions.append(f"REACTIVAR a {new_price:,.0f} [{economics}]")

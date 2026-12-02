@@ -53,6 +53,11 @@ EXPIRY_SAFETY_MARGIN = timedelta(minutes=5)
 # the next day — impossible when the source store delivers to us first
 # (first sale, 2026-10-22). The user chose 3 days.
 HANDLING_TIME = "3 días"
+# Units offered per listing. Was 1 (we buy each sale from the store); 2
+# since 2026-12-02, owner's decision: MercadoLibre's quality score asks
+# every listing for "2 o más unidades disponibles". Two sales at once
+# just mean buying two units.
+LISTING_QUANTITY = 2
 
 
 # Every item's warranty. Without one buyers ask before buying (first
@@ -258,7 +263,7 @@ class MercadoLibreAdapter(MarketplaceAdapter):
         model: str = "Genérico",
         condition: str = "new",
         listing_type_id: str = "free",
-        available_quantity: int = 1,
+        available_quantity: int = LISTING_QUANTITY,
         pictures: list[str] | None = None,
         extra_attributes: list[dict[str, str]] | None = None,
     ) -> MarketplaceListingInfo:
@@ -562,6 +567,24 @@ class MercadoLibreAdapter(MarketplaceAdapter):
             for r in response.json().get("results", [])
             if str(r.get("seller_id")) != str(self._user_id)
         )
+
+    def get_price_benchmark(self, item_id: str) -> Decimal | None:
+        """Cheapest comparable offer MercadoLibre benchmarks one of OUR items
+        against (GET /suggestions/items/{id}/details `lowest_price`, the
+        "Con precio alto" data in the seller center). Only when the item has
+        a benchmark ("with_benchmark_*"): most items answer 404 (verified
+        2026-12-02, 7 of 68 had one). None = unknown. Still works while
+        /products/{id}/items is 403 (since 2026-11-23)."""
+        response = self._client.get(
+            f"/suggestions/items/{item_id}/details", headers=self._auth_headers()
+        )
+        if response.status_code != 200:
+            return None
+        data = response.json()
+        if not str(data.get("status", "")).startswith("with_benchmark"):
+            return None
+        amount = (data.get("lowest_price") or {}).get("amount")
+        return Decimal(str(amount)) if amount else None
 
     def update_stock(self, external_id: str, in_stock: bool) -> None:
         # TODO: PUT /items/{item_id} with {"available_quantity": ...}
