@@ -113,7 +113,7 @@ from backend.app.models.marketplace import (
 )
 from backend.app.models.opportunity import Opportunity, OpportunityStatus
 from backend.app.models.source import Source, SourceProduct
-from backend.app.services import category_lookup, listing_service
+from backend.app.services import category_lookup, listing_characteristics, listing_service
 from backend.app.services.product_matcher import name_numbers, name_variants
 
 logger = get_logger(__name__)
@@ -689,6 +689,20 @@ def optimize_listing(
         )
         if apply:
             listing_service.update_listing_price(db, ml, listing, new_price)
+
+    if not is_paused and not item.get("catalog_listing"):
+        characteristics = listing_characteristics.fill_main_characteristics(
+            ml, item, catalog_product if same_product else None
+        )
+        if characteristics:
+            names = ", ".join(f"{a['id']}={a['value_name']}" for a in characteristics)
+            result.actions.append(f"características principales: {names}")
+            if apply:
+                try:
+                    ml.update_listing(listing.external_id, attributes=characteristics)
+                except RuntimeError as exc:
+                    # Never worth losing the rest of this listing's changes.
+                    logger.warning("Characteristics for %s failed: %s", listing.external_id, exc)
 
     if not is_paused and 0 < int(item.get("available_quantity") or 0) < LISTING_QUANTITY:
         result.actions.append(f"stock {item['available_quantity']} → {LISTING_QUANTITY}")

@@ -568,6 +568,17 @@ class MercadoLibreAdapter(MarketplaceAdapter):
             if str(r.get("seller_id")) != str(self._user_id)
         )
 
+    def get_technical_specs(self, domain_id: str) -> dict[str, Any] | None:
+        """GET /domains/{id}/technical_specs: the attribute groups the
+        seller center shows, "MAIN" = "Características principales"."""
+        response = self._client.get(
+            f"/domains/{domain_id}/technical_specs", headers=self._auth_headers()
+        )
+        if response.status_code != 200:
+            return None
+        data: dict[str, Any] = response.json()
+        return data
+
     def get_price_benchmark(self, item_id: str) -> Decimal | None:
         """Cheapest comparable offer MercadoLibre benchmarks one of OUR items
         against (GET /suggestions/items/{id}/details `lowest_price`, the

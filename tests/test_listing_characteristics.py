@@ -1,0 +1,100 @@
+"""Tests for listing_characteristics.py (pure parts + the fill order)."""
+
+from __future__ import annotations
+
+from unittest.mock import MagicMock
+
+import pytest
+
+from backend.app.services import listing_characteristics as lc
+
+SPECS = {
+    "input": {
+        "groups": [
+            {
+                "id": "MAIN",
+                "components": [
+                    {"attributes": [{"id": "MANUFACTURER", "tags": []}]},
+                    {"attributes": [{"id": "BRAND", "tags": ["required"]}]},
+                    {"attributes": [{"id": "LINE", "tags": []}]},
+                    {"attributes": [{"id": "APGID", "tags": ["vip_hidden", "hidden"]}]},
+                    {"attributes": [{"id": "COLOR", "tags": ["defines_picture"]}]},
+                ],
+            },
+            {"id": "OTHER", "components": [{"attributes": [{"id": "POWER", "tags": []}]}]},
+        ]
+    }
+}
+
+
+def test_main_attribute_ids_skip_hidden_and_other_groups() -> None:
+    assert lc.main_attribute_ids(SPECS) == ["MANUFACTURER", "BRAND", "LINE", "COLOR"]
+
+
+def _item(brand: str) -> dict:
+    return {
+        "domain_id": "MCO-ELECTRIC_COFFEE_MAKERS",
+        "category_id": "MCO4340",
+        "title": "Cafetera Black+decker Térmica 12 Tazas Cm2046s Negro",
+        "attributes": [{"id": "BRAND", "value_name": brand}],
+    }
+
+
+@pytest.fixture(autouse=True)
+def _no_cache() -> None:
+    lc._specs_cache.clear()  # noqa: SLF001
+
+
+def test_catalog_first_then_title_then_brand_as_manufacturer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ml = MagicMock()
+    ml.get_technical_specs.return_value = SPECS
+    seen: list[list[str]] = []
+
+    def infer(_category, _title, _specs, ids, *, client):  # noqa: ANN001, ANN202
+        seen.append(list(ids))
+        return [{"id": "COLOR", "value_name": "Negro"}] if "COLOR" in ids else []
+
+    monkeypatch.setattr(lc.category_lookup, "infer_from_listing", infer)
+    catalog = {"attributes": [{"id": "LINE", "value_name": "Térmica", "value_id": "9"}]}
+
+    values = lc.fill_main_characteristics(ml, _item("Black+Decker"), catalog)
+
+    assert values == [
+        {"id": "LINE", "value_name": "Térmica", "value_id": "9"},
+        {"id": "COLOR", "value_name": "Negro"},
+        {"id": "MANUFACTURER", "value_name": "Black+Decker"},
+    ]
+    assert seen == [["MANUFACTURER", "COLOR"]]
+
+
+def test_a_generic_brand_is_never_the_manufacturer(monkeypatch: pytest.MonkeyPatch) -> None:
+    ml = MagicMock()
+    ml.get_technical_specs.return_value = SPECS
+    monkeypatch.setattr(lc.category_lookup, "infer_from_listing", lambda *a, **k: [])
+    assert lc.fill_main_characteristics(ml, _item("Genérica"), None) == []
+
+
+@pytest.mark.parametrize(("supply", "kept"), [("Corriente doméstica", True), ("Batería", False)])
+def test_voltage_only_for_plug_in_appliances(
+    monkeypatch: pytest.MonkeyPatch, supply: str, kept: bool
+) -> None:
+    specs = {
+        "input": {
+            "groups": [
+                {"id": "MAIN", "components": [{"attributes": [{"id": "VOLTAGE", "tags": []}]}]}
+            ]
+        }
+    }
+    ml = MagicMock()
+    ml.get_technical_specs.return_value = specs
+    monkeypatch.setattr(
+        lc.category_lookup,
+        "infer_from_listing",
+        lambda *a, **k: [{"id": "VOLTAGE", "value_name": "110V"}],
+    )
+    item = _item("Black+Decker")
+    item["attributes"].append({"id": "POWER_SUPPLY_TYPE", "value_name": supply})
+    values = lc.fill_main_characteristics(ml, item, None)
+    assert (values == [{"id": "VOLTAGE", "value_name": "110V"}]) is kept
