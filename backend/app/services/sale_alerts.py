@@ -186,7 +186,7 @@ def alert_text(db: Session, order: Order, deadline: str | None, reminder: int) -
     if order.marketplace_order_id:
         lines.append(f"Venta: {ORDER_URL.format(order_id=order.marketplace_order_id)}")
     lines.append(
-        "Cuando lo hayas comprado: reacciona con ✅, responde en el hilo o escribe en el canal."
+        "Cuando lo hayas comprado: reacciona con ✅ o responde en el hilo de este mensaje."
     )
     return "\n".join(lines)
 
@@ -202,8 +202,7 @@ def dispatch_text(db: Session, order: Order, deadline: str | None, reminder: int
     if order.marketplace_order_id:
         lines.append(f"Venta: {ORDER_URL.format(order_id=order.marketplace_order_id)}")
     lines.append(
-        "Cuando lo entregues en la agencia: reacciona con ✅, responde en el hilo "
-        "o escribe en el canal."
+        "Cuando lo entregues en la agencia: reacciona con ✅ o responde en el hilo de este mensaje."
     )
     return "\n".join(lines)
 
@@ -217,14 +216,19 @@ def _run_alert(
     text: Callable[[Session, Order, str | None, int], str],
     deadline_for: Callable[[str], str | None],
     now: datetime,
+    *,
+    channel_message_acks: bool,
 ) -> str | None:
     """One step of an alert that repeats until acknowledged. Returns
-    "acknowledged", "waiting", "sent" or None (done before, or Slack failed)."""
+    "acknowledged", "waiting", "sent" or None (done before, or Slack failed).
+    `channel_message_acks` — a person's plain channel message counts only
+    while this is the one open alert: on 2026-12-02 a single message
+    acknowledged both the Kalley purchase and a new cafetera sale."""
     if alert.acknowledged_at is not None:
         return None
     sent_ts: list[str] = jsonlib.loads(alert.message_ts or "[]")
     if any(slack.is_acknowledged(channel, ts) for ts in sent_ts) or (
-        sent_ts and slack.has_human_message_after(channel, sent_ts[0])
+        channel_message_acks and sent_ts and slack.has_human_message_after(channel, sent_ts[0])
     ):
         alert.acknowledged_at = now
         db.commit()
@@ -270,12 +274,31 @@ def run_sale_alerts(
         )
         .all()
     )
+    open_alerts = sum(
+        1
+        for model in (SaleAlert, DispatchAlert)
+        for row in db.query(model).filter(
+            model.order_id.in_([o.id for o in orders]), model.acknowledged_at.is_(None)
+        )
+        if jsonlib.loads(row.message_ts or "[]")
+    )
+    channel_message_acks = open_alerts <= 1
     for order in orders:
         alert = db.query(SaleAlert).filter_by(order_id=order.id).first()
         if alert is None:
             alert = SaleAlert(order_id=order.id)
             db.add(alert)
-        outcome = _run_alert(db, slack, channel, order, alert, alert_text, deadline_for, now)
+        outcome = _run_alert(
+            db,
+            slack,
+            channel,
+            order,
+            alert,
+            alert_text,
+            deadline_for,
+            now,
+            channel_message_acks=channel_message_acks,
+        )
         if outcome == "sent":
             result.sent += 1
         elif outcome == "acknowledged":
@@ -291,7 +314,17 @@ def run_sale_alerts(
             db.add(dispatch)
         elif dispatch.acknowledged_at is None and not _dispatch_due(order, now):
             continue  # night time: resume in the morning
-        outcome = _run_alert(db, slack, channel, order, dispatch, dispatch_text, deadline_for, now)
+        outcome = _run_alert(
+            db,
+            slack,
+            channel,
+            order,
+            dispatch,
+            dispatch_text,
+            deadline_for,
+            now,
+            channel_message_acks=channel_message_acks,
+        )
         if outcome == "sent":
             result.dispatch_sent += 1
         elif outcome == "acknowledged":

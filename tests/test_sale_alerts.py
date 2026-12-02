@@ -9,6 +9,7 @@ from decimal import Decimal
 import httpx
 from sqlalchemy.orm import Session
 
+from backend.app.core.time import utcnow
 from backend.app.models.marketplace import Marketplace
 from backend.app.models.opportunity import Opportunity
 from backend.app.models.order import CustomerShippingStatus, Order, SaleAlert
@@ -40,6 +41,11 @@ class _FakeSlack:
         if ts in self.replied:
             message["reply_count"] = 1
         return httpx.Response(200, json={"ok": True, "message": message})
+
+
+def later(hours: int) -> datetime:
+    """Soon after the sale: before its dispatch alert starts."""
+    return utcnow() + timedelta(hours=hours)
 
 
 def _order(db: Session) -> Order:
@@ -149,9 +155,9 @@ def test_a_person_messaging_the_channel_acknowledges(db_session: Session) -> Non
     slack = SlackClient("xoxb-test", transport=httpx.MockTransport(fake.handler))
     run_sale_alerts(db_session, slack, "C1")
     fake.channel_messages = [{"ts": "ts9", "bot_id": "B1", "user": "U0"}]
-    assert run_sale_alerts(db_session, slack, "C1", now=datetime(2030, 1, 1)).acknowledged == 0
+    assert run_sale_alerts(db_session, slack, "C1", now=later(2)).acknowledged == 0
     fake.channel_messages.append({"ts": "ts10", "user": "U1", "text": ":white_check_mark:"})
-    assert run_sale_alerts(db_session, slack, "C1", now=datetime(2031, 1, 1)).acknowledged == 1
+    assert run_sale_alerts(db_session, slack, "C1", now=later(3)).acknowledged == 1
 
 
 def test_dispatch_alert_starts_three_days_later_and_repeats_until_acknowledged(
@@ -217,3 +223,25 @@ def test_dispatch_alert_needs_its_own_acknowledgement(db_session: Session) -> No
     assert first.dispatch_sent == 1
     second = run_sale_alerts(db_session, slack, "C1", now=sold + timedelta(days=3, hours=1))
     assert second.dispatch_acknowledged == 0 and second.dispatch_sent == 1
+
+
+def test_a_channel_message_does_not_acknowledge_several_open_alerts(
+    db_session: Session,
+) -> None:
+    first = _order(db_session)
+    second = Order(
+        marketplace_order_id="2000019932273528",
+        product_id=first.product_id,
+        selling_price=Decimal("274900"),
+        supplier_price=Decimal("167940"),
+        expected_profit=Decimal("51102"),
+    )
+    db_session.add(second)
+    db_session.commit()
+    fake = _FakeSlack()
+    slack = SlackClient("xoxb-test", transport=httpx.MockTransport(fake.handler))
+    run_sale_alerts(db_session, slack, "C1")
+    fake.channel_messages = [{"ts": "ts99", "user": "U1", "text": ":white_check_mark:"}]
+    assert run_sale_alerts(db_session, slack, "C1", now=later(2)).acknowledged == 0
+    fake.replied.add("ts1")  # a thread reply is specific to one sale
+    assert run_sale_alerts(db_session, slack, "C1", now=later(3)).acknowledged == 1
