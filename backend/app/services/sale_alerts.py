@@ -2,13 +2,11 @@
 
 The first sale (2026-10-22) was only noticed by chance. Each run (the
 stock-check workflow) posts every open sale to Slack and keeps re-posting
-it every RESEND_EVERY until someone reacts (any emoji) or replies in the
-thread of any of its messages — the "Enterado" button. Any reaction, not
-only ✅: on 2026-11-28 the owner's ✅ never registered (reactions.get
-kept returning none, no error) and the alert re-posted 56 times — the
-✅ was most likely sent as a channel message, so a person's message in
-the channel after the alert also counts (conversations.history, scope
-channels:history; without it Slack answers missing_scope, logged).
+it every RESEND_EVERY until someone reacts with a check (✅ ✔️ ☑️) on
+one of ITS messages. Only that (owner's decision, 2026-12-02): each alert
+gets its own reaction. Thread replies and plain channel messages used to
+count too, until one channel message acknowledged two different sales
+at once (2026-12-02, Kalley purchase + a new cafetera sale).
 A real Slack button needs a public endpoint that
 answers within 3s, and Render's free instance sleeps, so the reaction is
 read back with reactions.get instead (bot scopes chat:write +
@@ -61,6 +59,7 @@ RESEND_EVERY = timedelta(hours=1)
 DISPATCH_AFTER = timedelta(days=3)
 BOGOTA_UTC_OFFSET = timedelta(hours=-5)
 DISPATCH_HOURS = range(7, 21)  # local hours 07:00-20:59
+CHECK_REACTIONS = {"white_check_mark", "heavy_check_mark", "ballot_box_with_check"}
 ORDER_URL = "https://www.mercadolibre.com.co/ventas/{order_id}/detalle"
 
 
@@ -95,31 +94,13 @@ class SlackClient:
         return data.get("ts") if data else None
 
     def is_acknowledged(self, channel: str, ts: str) -> bool:
-        """Any reaction on the message, or any reply in its thread
-        (reactions.get returns the message with its reply_count, so no
-        extra scope is needed)."""
+        """A check reaction (CHECK_REACTIONS) on this very message."""
         data = self._call("reactions.get", data={"channel": channel, "timestamp": ts})
         message = (data or {}).get("message") or {}
-        reactions = message.get("reactions") or []
-        replies = int(message.get("reply_count") or 0)
-        if reactions or replies:
-            logger.info(
-                "Slack %s acknowledged: reactions=%s replies=%s",
-                ts,
-                [r.get("name") for r in reactions],
-                replies,
-            )
-        return bool(reactions or replies)
-
-    def has_human_message_after(self, channel: str, ts: str) -> bool:
-        """A message from a person (not a bot) posted in the channel after ts."""
-        data = self._call(
-            "conversations.history", data={"channel": channel, "oldest": ts, "limit": 50}
-        )
-        for message in (data or {}).get("messages") or []:
-            if message.get("user") and not message.get("bot_id") and not message.get("subtype"):
-                logger.info("Slack %s acknowledged by a channel message at %s", ts, message["ts"])
-                return True
+        names = [r.get("name") for r in message.get("reactions") or []]
+        if any(name in CHECK_REACTIONS for name in names):
+            logger.info("Slack %s acknowledged: reactions=%s", ts, names)
+            return True
         return False
 
 
@@ -185,9 +166,7 @@ def alert_text(db: Session, order: Order, deadline: str | None, reminder: int) -
         lines.append("💳 Paga con tu tarjeta Falabella: el costo asume el precio CMR.")
     if order.marketplace_order_id:
         lines.append(f"Venta: {ORDER_URL.format(order_id=order.marketplace_order_id)}")
-    lines.append(
-        "Cuando lo hayas comprado: reacciona con ✅ o responde en el hilo de este mensaje."
-    )
+    lines.append("Cuando lo hayas comprado: reacciona con ✅ a este mensaje.")
     return "\n".join(lines)
 
 
@@ -216,20 +195,13 @@ def _run_alert(
     text: Callable[[Session, Order, str | None, int], str],
     deadline_for: Callable[[str], str | None],
     now: datetime,
-    *,
-    channel_message_acks: bool,
 ) -> str | None:
     """One step of an alert that repeats until acknowledged. Returns
-    "acknowledged", "waiting", "sent" or None (done before, or Slack failed).
-    `channel_message_acks` — a person's plain channel message counts only
-    while this is the one open alert: on 2026-12-02 a single message
-    acknowledged both the Kalley purchase and a new cafetera sale."""
+    "acknowledged", "waiting", "sent" or None (done before, or Slack failed)."""
     if alert.acknowledged_at is not None:
         return None
     sent_ts: list[str] = jsonlib.loads(alert.message_ts or "[]")
-    if any(slack.is_acknowledged(channel, ts) for ts in sent_ts) or (
-        channel_message_acks and sent_ts and slack.has_human_message_after(channel, sent_ts[0])
-    ):
+    if any(slack.is_acknowledged(channel, ts) for ts in sent_ts):
         alert.acknowledged_at = now
         db.commit()
         return "acknowledged"
@@ -274,15 +246,6 @@ def run_sale_alerts(
         )
         .all()
     )
-    open_alerts = sum(
-        1
-        for model in (SaleAlert, DispatchAlert)
-        for row in db.query(model).filter(
-            model.order_id.in_([o.id for o in orders]), model.acknowledged_at.is_(None)
-        )
-        if jsonlib.loads(row.message_ts or "[]")
-    )
-    channel_message_acks = open_alerts <= 1
     for order in orders:
         alert = db.query(SaleAlert).filter_by(order_id=order.id).first()
         if alert is None:
@@ -297,7 +260,6 @@ def run_sale_alerts(
             alert_text,
             deadline_for,
             now,
-            channel_message_acks=channel_message_acks,
         )
         if outcome == "sent":
             result.sent += 1
@@ -323,7 +285,6 @@ def run_sale_alerts(
             dispatch_text,
             deadline_for,
             now,
-            channel_message_acks=channel_message_acks,
         )
         if outcome == "sent":
             result.dispatch_sent += 1

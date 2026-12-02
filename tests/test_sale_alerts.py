@@ -131,32 +131,16 @@ def test_no_alert_once_the_sale_has_shipped(db_session: Session) -> None:
     assert fake.posts == []
 
 
-def test_any_reaction_acknowledges(db_session: Session) -> None:
+def test_only_a_check_reaction_on_its_own_message_acknowledges(db_session: Session) -> None:
     _order(db_session)
     fake = _FakeSlack()
     slack = SlackClient("xoxb-test", transport=httpx.MockTransport(fake.handler))
     run_sale_alerts(db_session, slack, "C1")
     fake.reactions["ts1"] = "+1"
-    assert run_sale_alerts(db_session, slack, "C1", now=datetime(2030, 1, 1)).acknowledged == 1
-
-
-def test_a_thread_reply_acknowledges(db_session: Session) -> None:
-    _order(db_session)
-    fake = _FakeSlack()
-    slack = SlackClient("xoxb-test", transport=httpx.MockTransport(fake.handler))
-    run_sale_alerts(db_session, slack, "C1")
     fake.replied.add("ts1")
-    assert run_sale_alerts(db_session, slack, "C1", now=datetime(2030, 1, 1)).acknowledged == 1
-
-
-def test_a_person_messaging_the_channel_acknowledges(db_session: Session) -> None:
-    _order(db_session)
-    fake = _FakeSlack()
-    slack = SlackClient("xoxb-test", transport=httpx.MockTransport(fake.handler))
-    run_sale_alerts(db_session, slack, "C1")
-    fake.channel_messages = [{"ts": "ts9", "bot_id": "B1", "user": "U0"}]
+    fake.channel_messages = [{"ts": "ts10", "user": "U1", "text": ":white_check_mark:"}]
     assert run_sale_alerts(db_session, slack, "C1", now=later(2)).acknowledged == 0
-    fake.channel_messages.append({"ts": "ts10", "user": "U1", "text": ":white_check_mark:"})
+    fake.reactions["ts2"] = "heavy_check_mark"
     assert run_sale_alerts(db_session, slack, "C1", now=later(3)).acknowledged == 1
 
 
@@ -195,7 +179,7 @@ def test_dispatch_alert_starts_three_days_later_and_repeats_until_acknowledged(
     night = datetime(2026, 12, 5, 4, 0)  # 23:00 in Bogotá
     assert run_sale_alerts(db_session, slack, "C1", now=night).dispatch_sent == 0
 
-    fake.replied.add("ts3")
+    fake.acked.add("ts3")
     morning = datetime(2026, 12, 5, 12, 0)  # 07:00 in Bogotá
     assert run_sale_alerts(db_session, slack, "C1", now=morning).dispatch_acknowledged == 1
     assert (
@@ -214,20 +198,16 @@ def test_dispatch_alert_needs_its_own_acknowledgement(db_session: Session) -> No
     fake = _FakeSlack()
     slack = SlackClient("xoxb-test", transport=httpx.MockTransport(fake.handler))
     run_sale_alerts(db_session, slack, "C1", now=sold)
-    fake.channel_messages = [{"ts": "ts1.5", "user": "U1", "text": "comprado"}]
-    run_sale_alerts(db_session, slack, "C1", now=sold + timedelta(hours=1))
+    fake.acked.add("ts1")
+    assert run_sale_alerts(db_session, slack, "C1", now=sold + timedelta(hours=1)).acknowledged == 1
 
-    # The channel message was before the dispatch alert: it doesn't count.
-    fake.channel_messages = []
     first = run_sale_alerts(db_session, slack, "C1", now=sold + timedelta(days=3))
     assert first.dispatch_sent == 1
     second = run_sale_alerts(db_session, slack, "C1", now=sold + timedelta(days=3, hours=1))
     assert second.dispatch_acknowledged == 0 and second.dispatch_sent == 1
 
 
-def test_a_channel_message_does_not_acknowledge_several_open_alerts(
-    db_session: Session,
-) -> None:
+def test_each_sale_needs_its_own_reaction(db_session: Session) -> None:
     first = _order(db_session)
     second = Order(
         marketplace_order_id="2000019932273528",
@@ -241,7 +221,6 @@ def test_a_channel_message_does_not_acknowledge_several_open_alerts(
     fake = _FakeSlack()
     slack = SlackClient("xoxb-test", transport=httpx.MockTransport(fake.handler))
     run_sale_alerts(db_session, slack, "C1")
-    fake.channel_messages = [{"ts": "ts99", "user": "U1", "text": ":white_check_mark:"}]
-    assert run_sale_alerts(db_session, slack, "C1", now=later(2)).acknowledged == 0
-    fake.replied.add("ts1")  # a thread reply is specific to one sale
-    assert run_sale_alerts(db_session, slack, "C1", now=later(3)).acknowledged == 1
+    fake.acked.add("ts1")
+    run = run_sale_alerts(db_session, slack, "C1", now=later(2))
+    assert run.acknowledged == 1 and run.sent == 1
