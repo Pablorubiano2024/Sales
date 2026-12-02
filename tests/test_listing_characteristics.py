@@ -43,6 +43,7 @@ def _item(brand: str) -> dict:
 @pytest.fixture(autouse=True)
 def _no_cache() -> None:
     lc._specs_cache.clear()  # noqa: SLF001
+    lc._attrs_cache.clear()  # noqa: SLF001
 
 
 def test_catalog_first_then_title_then_brand_as_manufacturer(
@@ -190,3 +191,48 @@ def test_claude_mapper_retries_after_a_failed_call(
     assert run(["LINE"], (("a", "b"),)) == []
     assert run(["LINE"], (("a", "b"),)) == []  # asked again: the first call failed
     assert run(["LINE"], (("a", "b"),)) == []  # not a third time (iterator would raise)
+
+
+CATEGORY = {
+    "MAIN_COLOR": {
+        "values": [{"id": "2450295", "name": "Negro"}, {"id": "2450307", "name": "Rosa"}]
+    },
+    "LINE": {},
+}
+
+
+def _with(attrs: dict[str, str]) -> dict:
+    return {"attributes": [{"id": k, "value_name": v} for k, v in attrs.items()]}
+
+
+@pytest.mark.parametrize(
+    ("attrs", "specs", "expected"),
+    [
+        # What Claude filled on 2026-12-02, now by code.
+        ({"MODEL": "K-MAF75"}, (), "K-MAF75"),
+        ({"MODEL": "JBLWBUDS2BLK"}, (), "JBLWBUDS2BLK"),
+        ({"MODEL": "Genérico"}, (("Modelo", "rz-b310wde-k"),), "RZ-B310WDE-K"),
+        ({"MODEL": "Dreame Freidora de Aire PT60"}, (), None),  # not a code
+        ({"MODEL": "Genérico"}, (), None),
+        ({"MODEL": "2024"}, (), None),  # a year, not a code
+    ],
+)
+def test_alphanumeric_model_from_the_model_code(attrs, specs, expected) -> None:  # noqa: ANN001
+    values = lc.derived_values(_with(attrs), specs, ["ALPHANUMERIC_MODEL"], CATEGORY)
+    assert values == ([{"id": "ALPHANUMERIC_MODEL", "value_name": expected}] if expected else [])
+
+
+def test_main_color_is_the_listing_color_when_allowed() -> None:
+    assert lc.derived_values(_with({"COLOR": "Rosa"}), (), ["MAIN_COLOR"], CATEGORY) == [
+        {"id": "MAIN_COLOR", "value_id": "2450307", "value_name": "Rosa"}
+    ]
+    assert lc.derived_values(_with({"COLOR": "Crema"}), (), ["MAIN_COLOR"], CATEGORY) == []
+
+
+def test_line_from_the_store_without_the_brand() -> None:
+    item = _with({"BRAND": "Ninja", "MODEL": "BN701"})
+    specs = (("Nombre comercial", "Ninja Professional Plus"),)
+    assert lc.derived_values(item, specs, ["LINE"], CATEGORY) == [
+        {"id": "LINE", "value_name": "Professional Plus"}
+    ]
+    assert lc.derived_values(item, (("Familia", "BN701"),), ["LINE"], CATEGORY) == []

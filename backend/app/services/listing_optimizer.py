@@ -696,7 +696,9 @@ def optimize_listing(
             item,
             catalog_product if same_product else None,
             lambda: listing_characteristics.source_facts(db, opportunity),
-            listing_characteristics.claude_mapper(db, ml, item),
+            listing_characteristics.claude_mapper(db, ml, item)
+            if settings.spec_mapper_enabled
+            else None,
         )
         if characteristics:
             names = ", ".join(f"{a['id']}={a['value_name']}" for a in characteristics)

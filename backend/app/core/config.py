@@ -48,6 +48,9 @@ class Settings(BaseSettings):
     # Maps a source store's spec table onto MercadoLibre attributes
     # (services/spec_mapper.py); every value is re-checked in code.
     anthropic_spec_model: str = "claude-opus-5-5"
+    # Off since 2026-12-02 (owner: too costly); code rules cover the
+    # common cases (listing_characteristics.derived_values).
+    spec_mapper_enabled: bool = False
 
     # --- Dropi (supplier) ---
     # Not yet integrated for real — see backend/app/integrations/dropi.py.

@@ -25,6 +25,7 @@ whose POWER_SUPPLY_TYPE is "Corriente doméstica": the first dry run put
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -162,6 +163,67 @@ def claude_mapper(db: Session, ml: MercadoLibreAdapter, item: dict[str, Any]) ->
     return run
 
 
+_CODE_LIKE = re.compile(r"^(?=.*\d)(?=.*[A-Z])[A-Z0-9][A-Z0-9./-]{2,24}$")
+_MODEL_SPECS = {"modelo", "referencia", "linea modelo referencia"}
+_LINE_SPECS = {"linea", "familia", "nombre comercial", "serie"}
+_attrs_cache: dict[str, dict[str, dict[str, Any]]] = {}
+
+
+def _category_attrs(ml: MercadoLibreAdapter, category_id: str) -> dict[str, dict[str, Any]]:
+    if category_id not in _attrs_cache:
+        _attrs_cache[category_id] = {
+            a["id"]: a
+            for a in category_lookup.list_attributes(
+                category_id,
+                client=ml._client,  # noqa: SLF001
+            )
+        }
+    return _attrs_cache[category_id]
+
+
+def derived_values(
+    item: dict[str, Any],
+    specs: tuple[tuple[str, str], ...],
+    remaining: list[str],
+    category_attrs: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Free, code-only rules for what the 2026-12-02 Claude run filled most
+    (owner: too costly to keep paying for): the model code, the main color
+    and the product line, all copied from values the item or its store
+    already states."""
+    have = {a["id"]: a.get("value_name") for a in item.get("attributes") or []}
+    by_spec = {category_lookup._normalize(n): v.strip() for n, v in specs}  # noqa: SLF001
+    out: list[dict[str, Any]] = []
+
+    if "ALPHANUMERIC_MODEL" in remaining:
+        candidates = [have.get("MODEL"), *(by_spec.get(n) for n in _MODEL_SPECS)]
+        code = next(
+            (c.strip().upper() for c in candidates if c and _CODE_LIKE.match(c.strip().upper())),
+            None,
+        )
+        if code:
+            out.append({"id": "ALPHANUMERIC_MODEL", "value_name": code})
+
+    if "MAIN_COLOR" in remaining and have.get("COLOR"):
+        allowed = (category_attrs.get("MAIN_COLOR") or {}).get("values") or []
+        color = category_lookup._normalize(have["COLOR"])  # noqa: SLF001
+        match = next(
+            (v for v in allowed if category_lookup._normalize(v["name"]) == color),  # noqa: SLF001
+            None,
+        )
+        if match:
+            out.append({"id": "MAIN_COLOR", "value_id": match["id"], "value_name": match["name"]})
+
+    if "LINE" in remaining and not (category_attrs.get("LINE") or {}).get("values"):
+        line = next((by_spec[n] for n in _LINE_SPECS if by_spec.get(n)), None)
+        brand = (have.get("BRAND") or "").strip()
+        if line and brand and line.lower().startswith(brand.lower() + " "):
+            line = line[len(brand) + 1 :].strip()
+        if line and 2 <= len(line) <= 40 and line.upper() != (have.get("MODEL") or "").upper():
+            out.append({"id": "LINE", "value_name": line})
+    return out
+
+
 def _has(item: dict[str, Any], attr_id: str) -> bool:
     return any(a["id"] == attr_id and a.get("value_name") for a in item.get("attributes") or [])
 
@@ -194,6 +256,9 @@ def fill_main_characteristics(
             client=ml._client,  # noqa: SLF001
         )
         values += [a for a in matched if a["id"] in remaining]
+        remaining = [a for a in remaining if a not in {v["id"] for v in values}]
+    if remaining:
+        values += derived_values(item, specs, remaining, _category_attrs(ml, item["category_id"]))
         remaining = [a for a in remaining if a not in {v["id"] for v in values}]
     if remaining and specs and mapper is not None:
         values += [a for a in mapper(remaining, specs) if a["id"] in remaining]
