@@ -98,3 +98,57 @@ def test_voltage_only_for_plug_in_appliances(
     item["attributes"].append({"id": "POWER_SUPPLY_TYPE", "value_name": supply})
     values = lc.fill_main_characteristics(ml, item, None)
     assert (values == [{"id": "VOLTAGE", "value_name": "110V"}]) is kept
+
+
+def test_source_specs_fill_before_title_and_gtin_comes_from_the_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ml = MagicMock()
+    ml.get_technical_specs.return_value = SPECS
+    seen: list[tuple] = []
+
+    def infer(_category, _title, specs, ids, *, client):  # noqa: ANN001, ANN202
+        seen.append((specs, list(ids)))
+        return []
+
+    monkeypatch.setattr(lc.category_lookup, "infer_from_listing", infer)
+    monkeypatch.setattr(
+        lc.category_lookup,
+        "match_specifications",
+        lambda *a, **k: [
+            {"id": "COLOR", "value_name": "Negro"},
+            {"id": "POWER", "value_name": "900 W"},  # not missing: ignored
+        ],
+    )
+    specs = (("Color", "Negro"),)
+    facts = lc.SourceFacts(specs, "7705946474665")
+
+    values = lc.fill_main_characteristics(ml, _item("Kalley"), None, lambda: facts)
+
+    assert values == [
+        {"id": "COLOR", "value_name": "Negro"},
+        {"id": "MANUFACTURER", "value_name": "Kalley"},
+        {"id": "GTIN", "value_name": "7705946474665"},
+    ]
+    assert seen == [(specs, ["MANUFACTURER", "LINE"])]
+
+
+def test_source_not_fetched_when_nothing_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    ml = MagicMock()
+    ml.get_technical_specs.return_value = {"input": {"groups": []}}
+    item = _item("Kalley")
+    item["attributes"].append({"id": "GTIN", "value_name": "7705946474665"})
+    source = MagicMock()
+    assert lc.fill_main_characteristics(ml, item, None, source) == []
+    source.assert_not_called()
+
+
+def test_gtin_never_added_when_the_item_already_has_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    ml = MagicMock()
+    ml.get_technical_specs.return_value = SPECS
+    monkeypatch.setattr(lc.category_lookup, "infer_from_listing", lambda *a, **k: [])
+    monkeypatch.setattr(lc.category_lookup, "match_specifications", lambda *a, **k: [])
+    item = _item("Genérica")
+    item["attributes"].append({"id": "GTIN", "value_name": "111"})
+    facts = lc.SourceFacts((), "7705946474665")
+    assert lc.fill_main_characteristics(ml, item, None, lambda: facts) == []

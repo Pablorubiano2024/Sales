@@ -11,6 +11,10 @@ Only values we can stand behind, in this order:
   2. what the title states, always one of the category's real values
      (category_lookup.infer_from_listing: color, sizes, voltage...);
   3. MANUFACTURER = the item's BRAND (a known brand, never "Genérica").
+Since 2026-12-02 also, between 1 and 2, the source store's own spec
+table (category_lookup.match_specifications: exact names/values only),
+and the product's real barcode (GTIN) when the source reports one or its
+product code is one (Alkosto/Ktronix) — 7 listings were missing it.
 Anything else stays empty rather than guessed. VOLTAGE "110V" (inferred
 for anything sold in Colombia) only for a plug-in appliance, i.e. one
 whose POWER_SUPPLY_TYPE is "Corriente doméstica": the first dry run put
@@ -19,11 +23,25 @@ whose POWER_SUPPLY_TYPE is "Corriente doméstica": the first dry run put
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
+from sqlalchemy.orm import Session
+
+from backend.app.core.logging import get_logger
 from backend.app.integrations.mercadolibre import MercadoLibreAdapter
+from backend.app.models.opportunity import Opportunity
+from backend.app.models.source import Source
 from backend.app.services import category_lookup
-from backend.app.services.listing_draft_service import catalog_attributes
+from backend.app.services.listing_draft_service import (
+    SUPPORTED_SOURCES,
+    DraftGenerationError,
+    catalog_attributes,
+    fetch_live_source_data,
+)
+
+logger = get_logger(__name__)
 
 SKIP_TAGS = {"hidden", "read_only"}
 GENERIC_BRANDS = {"genérica", "generica", "generic", "genérico", "generico"}
@@ -68,24 +86,74 @@ def _plugs_in(item: dict[str, Any], values: list[dict[str, Any]]) -> bool:
     return bool(supply) and "corriente" in str(supply).lower()
 
 
+@dataclass(frozen=True)
+class SourceFacts:
+    """What the store we buy from states about the product."""
+
+    specifications: tuple[tuple[str, str], ...] = ()
+    gtin: str | None = None
+
+
+def source_facts(db: Session, opportunity: Opportunity) -> SourceFacts | None:
+    """The source's live spec table and real barcode; None when the source
+    can't be read right now (out of stock, unsupported, network)."""
+    try:
+        live = fetch_live_source_data(db, opportunity)
+    except Exception as exc:  # noqa: BLE001 - a store hiccup must not stop the run
+        logger.warning("Source facts for %s failed: %s", opportunity.id, exc)
+        return None
+    if isinstance(live, DraftGenerationError):
+        return None
+    gtin = live.gtin if live.gtin and category_lookup.is_valid_gtin(live.gtin) else None
+    if gtin is None:
+        source = db.get(Source, opportunity.source_id)
+        adapter_cls = SUPPORTED_SOURCES.get(source.name if source else "")
+        if (
+            adapter_cls is not None
+            and adapter_cls.external_id_is_gtin
+            and category_lookup.is_valid_gtin(live.external_id)
+        ):
+            gtin = live.external_id
+    return SourceFacts(live.specifications, gtin)
+
+
+def _has(item: dict[str, Any], attr_id: str) -> bool:
+    return any(a["id"] == attr_id and a.get("value_name") for a in item.get("attributes") or [])
+
+
 def fill_main_characteristics(
-    ml: MercadoLibreAdapter, item: dict[str, Any], catalog_product: dict[str, Any] | None
+    ml: MercadoLibreAdapter,
+    item: dict[str, Any],
+    catalog_product: dict[str, Any] | None,
+    source: Callable[[], SourceFacts | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Attribute values to add to `item` (empty when nothing is missing or
-    nothing can be stated with confidence)."""
+    nothing can be stated with confidence). `source` is called (one store
+    fetch) only when the catalog alone doesn't cover everything."""
     domain_id = item.get("domain_id")
     if not domain_id:
         return []
     missing = missing_main_attributes(item, _main_ids(ml, domain_id))
-    if not missing:
+    needs_gtin = not _has(item, "GTIN")
+    if not missing and not needs_gtin:
         return []
     values = catalog_attributes(catalog_product, missing) if catalog_product else []
     remaining = [a for a in missing if a not in {v["id"] for v in values}]
+    facts = source() if source is not None and (remaining or needs_gtin) else None
+    specs = facts.specifications if facts else ()
+    if remaining and specs:
+        matched = category_lookup.match_specifications(
+            item["category_id"],
+            specs,
+            client=ml._client,  # noqa: SLF001
+        )
+        values += [a for a in matched if a["id"] in remaining]
+        remaining = [a for a in remaining if a not in {v["id"] for v in values}]
     if remaining:
         values += category_lookup.infer_from_listing(
             item["category_id"],
             item.get("title", ""),
-            (),
+            specs,
             remaining,
             client=ml._client,  # noqa: SLF001
         )
@@ -97,4 +165,6 @@ def fill_main_characteristics(
         )
         if brand and brand.strip().lower() not in GENERIC_BRANDS:
             values.append({"id": "MANUFACTURER", "value_name": brand})
+    if needs_gtin and facts is not None and facts.gtin:
+        values.append({"id": "GTIN", "value_name": facts.gtin})
     return values

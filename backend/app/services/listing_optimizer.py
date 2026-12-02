@@ -692,7 +692,10 @@ def optimize_listing(
 
     if not is_paused and not item.get("catalog_listing"):
         characteristics = listing_characteristics.fill_main_characteristics(
-            ml, item, catalog_product if same_product else None
+            ml,
+            item,
+            catalog_product if same_product else None,
+            lambda: listing_characteristics.source_facts(db, opportunity),
         )
         if characteristics:
             names = ", ".join(f"{a['id']}={a['value_name']}" for a in characteristics)
