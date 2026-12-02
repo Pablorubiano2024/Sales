@@ -68,6 +68,7 @@ def ask_claude(
     """Claude's proposals; None when not configured or the call failed."""
     settings = get_settings()
     if not settings.anthropic_api_key:
+        logger.warning("Spec mapping skipped: ANTHROPIC_API_KEY is not set (or empty).")
         return None
     import anthropic
 
