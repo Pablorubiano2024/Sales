@@ -5,6 +5,7 @@ from backend.app.models.lifecycle import LifecycleStage, OpportunityLifecycleEve
 from backend.app.models.listing_draft import ListingDraft, ListingDraftStatus
 from backend.app.models.market_gap import MarketGapEvent, MarketGapEventType, MarketGapSnapshot
 from backend.app.models.marketplace import (
+    CharacteristicsAttempt,
     ListingCatalogMatch,
     ListingPause,
     ListingStatus,
@@ -33,6 +34,7 @@ __all__ = [
     "Marketplace",
     "MarketplaceProduct",
     "ListingCatalogMatch",
+    "CharacteristicsAttempt",
     "ListingPause",
     "MarketplaceCredential",
     "ListingStatus",

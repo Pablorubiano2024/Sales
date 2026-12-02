@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     # --- Claude / Anthropic ---
     anthropic_api_key: str | None = None
     anthropic_model: str = "claude-sonnet-5"
+    # Maps a source store's spec table onto MercadoLibre attributes
+    # (services/spec_mapper.py); every value is re-checked in code.
+    anthropic_spec_model: str = "claude-opus-5-5"
 
     # --- Dropi (supplier) ---
     # Not yet integrated for real — see backend/app/integrations/dropi.py.

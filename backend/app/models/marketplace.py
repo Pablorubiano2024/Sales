@@ -8,7 +8,16 @@ from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Numeric, String, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Integer,
+    Numeric,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.core.database import Base
@@ -107,3 +116,18 @@ class ListingPause(Base):
     reason: Mapped[str] = mapped_column(String(300))
     for_competitor: Mapped[bool] = mapped_column(Boolean, default=False)
     paused_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class CharacteristicsAttempt(Base):
+    """The last time services/spec_mapper.py (one paid Claude call) looked
+    at a listing, and for which missing attributes. The nightly optimizer
+    asks again only when that set changes, so the cost is once per listing,
+    not once per night."""
+
+    __tablename__ = "characteristics_attempts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    external_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    missing_key: Mapped[str] = mapped_column(String(2000))
+    filled: Mapped[int] = mapped_column(Integer, default=0)
+    attempted_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

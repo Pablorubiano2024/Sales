@@ -152,3 +152,41 @@ def test_gtin_never_added_when_the_item_already_has_one(monkeypatch: pytest.Monk
     item["attributes"].append({"id": "GTIN", "value_name": "111"})
     facts = lc.SourceFacts((), "7705946474665")
     assert lc.fill_main_characteristics(ml, item, None, lambda: facts) == []
+
+
+def test_claude_mapper_asks_once_per_missing_set(
+    db_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ml = MagicMock()
+    monkeypatch.setattr(
+        lc.category_lookup,
+        "list_attributes",
+        lambda *a, **k: [{"id": "LINE"}, {"id": "COLOR"}, {"id": "GTIN", "tags": {"hidden": True}}],
+    )
+    calls: list[list[str]] = []
+
+    def fake_map(_title, _specs, attrs):  # noqa: ANN001, ANN202
+        calls.append([a["id"] for a in attrs])
+        return [{"id": "COLOR", "value_name": "Negro"}]
+
+    monkeypatch.setattr(lc.spec_mapper, "map_specifications", fake_map)
+    item = {"id": "MCO1", "category_id": "MCO4340", "title": "Cafetera"}
+    run = lc.claude_mapper(db_session, ml, item)
+    specs = (("Color", "negro"),)
+
+    assert run(["LINE", "COLOR", "GTIN"], specs) == [{"id": "COLOR", "value_name": "Negro"}]
+    # Next night COLOR is saved; LINE and GTIN are what's left: no new call.
+    assert run(["GTIN", "LINE"], specs) == []
+    assert calls == [["LINE", "COLOR"]]
+
+
+def test_claude_mapper_retries_after_a_failed_call(
+    db_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lc.category_lookup, "list_attributes", lambda *a, **k: [{"id": "LINE"}])
+    results = iter([None, []])
+    monkeypatch.setattr(lc.spec_mapper, "map_specifications", lambda *a: next(results))
+    run = lc.claude_mapper(db_session, MagicMock(), {"id": "MCO1", "category_id": "C", "title": ""})
+    assert run(["LINE"], (("a", "b"),)) == []
+    assert run(["LINE"], (("a", "b"),)) == []  # asked again: the first call failed
+    assert run(["LINE"], (("a", "b"),)) == []  # not a third time (iterator would raise)

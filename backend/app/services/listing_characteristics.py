@@ -12,7 +12,9 @@ Only values we can stand behind, in this order:
      (category_lookup.infer_from_listing: color, sizes, voltage...);
   3. MANUFACTURER = the item's BRAND (a known brand, never "Genérica").
 Since 2026-12-02 also, between 1 and 2, the source store's own spec
-table (category_lookup.match_specifications: exact names/values only),
+table (category_lookup.match_specifications: exact names/values only,
+then spec_mapper: Claude proposes, code checks each value against the
+spec text and ML's allowed values, once per listing),
 and the product's real barcode (GTIN) when the source reports one or its
 product code is one (Alkosto/Ktronix) — 7 listings were missing it.
 Anything else stays empty rather than guessed. VOLTAGE "110V" (inferred
@@ -30,10 +32,12 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from backend.app.core.logging import get_logger
+from backend.app.core.time import utcnow
 from backend.app.integrations.mercadolibre import MercadoLibreAdapter
+from backend.app.models.marketplace import CharacteristicsAttempt
 from backend.app.models.opportunity import Opportunity
 from backend.app.models.source import Source
-from backend.app.services import category_lookup
+from backend.app.services import category_lookup, spec_mapper
 from backend.app.services.listing_draft_service import (
     SUPPORTED_SOURCES,
     DraftGenerationError,
@@ -117,6 +121,47 @@ def source_facts(db: Session, opportunity: Opportunity) -> SourceFacts | None:
     return SourceFacts(live.specifications, gtin)
 
 
+SpecMapper = Callable[[list[str], tuple[tuple[str, str], ...]], list[dict[str, Any]]]
+_UNMAPPABLE_TAGS = ("hidden", "read_only", "multivalued")
+
+
+def claude_mapper(db: Session, ml: MercadoLibreAdapter, item: dict[str, Any]) -> SpecMapper:
+    """spec_mapper for this listing, asked at most once per set of missing
+    attributes (CharacteristicsAttempt), so the nightly run doesn't pay
+    again for what the store's specs don't state."""
+
+    def run(remaining: list[str], specs: tuple[tuple[str, str], ...]) -> list[dict[str, Any]]:
+        key = ",".join(sorted(remaining))
+        attempt = db.query(CharacteristicsAttempt).filter_by(external_id=item["id"]).first()
+        if attempt is not None and attempt.missing_key == key:
+            return []
+        attrs = [
+            a
+            for a in category_lookup.list_attributes(
+                item["category_id"],
+                client=ml._client,  # noqa: SLF001
+            )
+            if a["id"] in remaining
+            and not any((a.get("tags") or {}).get(t) for t in _UNMAPPABLE_TAGS)
+        ]
+        values = spec_mapper.map_specifications(item.get("title", ""), specs, attrs)
+        if values is None:
+            return []
+        filled = {v["id"] for v in values}
+        if attempt is None:
+            attempt = CharacteristicsAttempt(external_id=item["id"], missing_key="")
+            db.add(attempt)
+        # What will still be missing once these are saved: the next night
+        # sees exactly that set and doesn't ask again.
+        attempt.missing_key = ",".join(sorted(a for a in remaining if a not in filled))
+        attempt.filled = len(values)
+        attempt.attempted_at = utcnow()
+        db.commit()
+        return values
+
+    return run
+
+
 def _has(item: dict[str, Any], attr_id: str) -> bool:
     return any(a["id"] == attr_id and a.get("value_name") for a in item.get("attributes") or [])
 
@@ -126,6 +171,7 @@ def fill_main_characteristics(
     item: dict[str, Any],
     catalog_product: dict[str, Any] | None,
     source: Callable[[], SourceFacts | None] | None = None,
+    mapper: SpecMapper | None = None,
 ) -> list[dict[str, Any]]:
     """Attribute values to add to `item` (empty when nothing is missing or
     nothing can be stated with confidence). `source` is called (one store
@@ -148,6 +194,9 @@ def fill_main_characteristics(
             client=ml._client,  # noqa: SLF001
         )
         values += [a for a in matched if a["id"] in remaining]
+        remaining = [a for a in remaining if a not in {v["id"] for v in values}]
+    if remaining and specs and mapper is not None:
+        values += [a for a in mapper(remaining, specs) if a["id"] in remaining]
         remaining = [a for a in remaining if a not in {v["id"] for v in values}]
     if remaining:
         values += category_lookup.infer_from_listing(
