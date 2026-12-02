@@ -94,3 +94,7 @@ def test_guesses_are_dropped() -> None:
 def test_first_value_per_attribute_wins() -> None:
     kept = validate([_p("COLOR", "Negro", "Color"), _p("COLOR", "Negro", "Color")], ATTRS, SPECS)
     assert len(kept) == 1
+
+
+def test_only_thousandfold_conversions() -> None:
+    assert validate([_p("TOTAL_CAPACITY", "20 L", "Capacidad")], ATTRS, SPECS) == []

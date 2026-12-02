@@ -15,6 +15,11 @@ Claude only proposes; a value is kept only when
   - for a list attribute, it is one of ML's own allowed values, and for a
     number_unit, the unit is one of ML's allowed units.
 Anything else is dropped rather than guessed.
+
+First live run (2026-12-02): 28 values on 23 listings; 2 were the store's
+own typos copied faithfully (Falabella "Capacidad: 14Litros" on a
+blender) — removed by hand, and the prompt now asks to skip implausible
+values.
 """
 
 from __future__ import annotations
@@ -37,7 +42,9 @@ _SYSTEM = (
     "For an attribute with allowed values, answer with one of them exactly. "
     "For a number with units, answer '<number> <unit>' using an allowed unit, "
     "converting only when the spec gives another unit of the same measure. "
-    "Leave out any attribute the specs don't state; an empty list is a fine answer."
+    "Leave out any attribute the specs don't state; an empty list is a fine answer. "
+    "Store spec tables have typos: leave out any value that is implausible for "
+    "this kind of product (e.g. a 14 L household blender jar, a 118 L food processor)."
 )
 
 
@@ -111,12 +118,13 @@ def _numbers(text: str) -> set[float]:
 
 
 def _grounded(value: str, spec_value: str) -> bool:
-    """Every number in `value` appears in the spec (up to a ×10/×100/×1000
-    unit conversion), or, with no numbers, its words do."""
+    """Every number in `value` appears in the spec (or ×1000 / ÷1000, the
+    L↔mL, kg↔g conversion), or, with no numbers, its words do. ×10/×100
+    were allowed at first; dropped 2026-12-02 as too loose."""
     numbers = _numbers(value)
     if numbers:
         have = _numbers(spec_value)
-        factors = (1, 10, 100, 1000, 0.1, 0.01, 0.001)
+        factors = (1, 1000, 0.001)
         return all(any(abs(n - h * f) < 1e-6 for h in have for f in factors) for n in numbers)
     words = [w for w in re.findall(r"[a-z]+", _normalize(value)) if len(w) > 2]
     spec = _normalize(spec_value)

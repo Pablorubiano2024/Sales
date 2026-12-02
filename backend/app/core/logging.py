@@ -29,6 +29,8 @@ def configure_logging() -> None:
     # Quiet down noisy third-party loggers by default.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
+    # The SDK logs every request at DEBUG (headers included).
+    logging.getLogger("anthropic").setLevel(logging.WARNING)
     logging.getLogger("uvicorn.access").setLevel(logging.INFO)
 
     _CONFIGURED = True
