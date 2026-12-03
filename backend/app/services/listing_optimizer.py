@@ -86,6 +86,7 @@ and only writes when `apply=True`.
 
 from __future__ import annotations
 
+import functools
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -690,12 +691,26 @@ def optimize_listing(
         if apply:
             listing_service.update_listing_price(db, ml, listing, new_price)
 
+    # One store fetch shared by the characteristics and the photos.
+    source_facts = functools.cache(lambda: listing_characteristics.source_facts(db, opportunity))
+
+    if not item.get("catalog_listing"):
+        pictures = listing_characteristics.missing_pictures(item, source_facts)
+        if pictures:
+            have = len(item.get("pictures") or [])
+            result.actions.append(f"fotos {have} → {len(pictures)} (de la tienda)")
+            if apply:
+                try:
+                    ml.update_listing(listing.external_id, pictures=pictures)
+                except RuntimeError as exc:
+                    logger.warning("Pictures for %s failed: %s", listing.external_id, exc)
+
     if not is_paused and not item.get("catalog_listing"):
         characteristics = listing_characteristics.fill_main_characteristics(
             ml,
             item,
             catalog_product if same_product else None,
-            lambda: listing_characteristics.source_facts(db, opportunity),
+            source_facts,
             listing_characteristics.claude_mapper(db, ml, item)
             if settings.spec_mapper_enabled
             else None,

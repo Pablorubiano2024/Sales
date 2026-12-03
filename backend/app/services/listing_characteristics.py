@@ -97,6 +97,7 @@ class SourceFacts:
 
     specifications: tuple[tuple[str, str], ...] = ()
     gtin: str | None = None
+    image_urls: tuple[str, ...] = ()
 
 
 def source_facts(db: Session, opportunity: Opportunity) -> SourceFacts | None:
@@ -119,7 +120,7 @@ def source_facts(db: Session, opportunity: Opportunity) -> SourceFacts | None:
             and category_lookup.is_valid_gtin(live.external_id)
         ):
             gtin = live.external_id
-    return SourceFacts(live.specifications, gtin)
+    return SourceFacts(live.specifications, gtin, tuple(live.image_urls or ()))
 
 
 SpecMapper = Callable[[list[str], tuple[tuple[str, str], ...]], list[dict[str, Any]]]
@@ -279,6 +280,93 @@ def fill_main_characteristics(
         )
         if brand and brand.strip().lower() not in GENERIC_BRANDS:
             values.append({"id": "MANUFACTURER", "value_name": brand})
-    if needs_gtin and facts is not None and facts.gtin:
-        values.append({"id": "GTIN", "value_name": facts.gtin})
+    if needs_gtin:
+        gtin = (facts.gtin if facts is not None else None) or catalog_gtin(ml, item)
+        if gtin:
+            values.append({"id": "GTIN", "value_name": gtin})
     return values
+
+
+def _attr(attributes: list[dict[str, Any]] | None, attr_id: str) -> str | None:
+    return next((a.get("value_name") for a in attributes or [] if a["id"] == attr_id), None)
+
+
+def _normalize(value: str) -> str:
+    return category_lookup._normalize(value)  # noqa: SLF001
+
+
+def _model_key(value: str | None) -> str:
+    return re.sub(r"[^a-z0-9]", "", _normalize(value or ""))
+
+
+def same_model(ours: str | None, theirs: str | None) -> bool:
+    """Same model code, allowing only a short brand prefix ("RB-SK420" is
+    "Sk420"); a different suffix ("RW-40AW" vs "RW-40AW1") is another
+    product."""
+    a, b = _model_key(ours), _model_key(theirs)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    short, long = sorted((a, b), key=len)
+    return (
+        len(short) >= 4
+        and bool(re.search(r"\d", short))
+        and bool(re.search(r"[a-z]", short))
+        and long.endswith(short)
+        and len(long) - len(short) <= 3
+    )
+
+
+def _compatible(ours: str | None, theirs: str | None) -> bool:
+    """Brand/colour agree: missing on either side, or one contains the
+    other ("Azul" / "Azul marino", "Red Bull" / "Oracle Red Bull Racing")."""
+    a, b = _normalize(ours or ""), _normalize(theirs or "")
+    return not a or not b or a in b or b in a
+
+
+def catalog_gtin(ml: MercadoLibreAdapter, item: dict[str, Any]) -> str | None:
+    """The barcode of MercadoLibre's own catalog product for this exact
+    brand + model (+ colour, barcodes differ by colour), when the store we
+    buy from doesn't publish one. Only when every match agrees on one
+    valid code. Added 2026-12-03: the parlante Red Bull SK420 had none at
+    Falabella but ML's catalog states it."""
+    attrs = item.get("attributes")
+    brand, model, color = _attr(attrs, "BRAND"), _attr(attrs, "MODEL"), _attr(attrs, "COLOR")
+    if not brand or not model or brand.strip().lower() in GENERIC_BRANDS:
+        return None
+    if _normalize(model) in {"generico", "generica", "n a", "na"}:
+        return None
+    gtins = set()
+    for product in ml.search_catalog_products(f"{brand} {model}"):
+        theirs = product.get("attributes")
+        gtin = (_attr(theirs, "GTIN") or "").strip()
+        if (
+            gtin
+            and category_lookup.is_valid_gtin(gtin)
+            and same_model(model, _attr(theirs, "MODEL"))
+            and _compatible(brand, _attr(theirs, "BRAND"))
+            and _compatible(color, _attr(theirs, "COLOR"))
+        ):
+            gtins.add(gtin)
+    return gtins.pop() if len(gtins) == 1 else None
+
+
+# ML's quality rule UP_PICTURES_QUANTITY_MIN: "sube 3 como mínimo".
+MIN_PICTURES = 3
+MAX_PICTURES = 6
+
+
+def missing_pictures(
+    item: dict[str, Any], source: Callable[[], SourceFacts | None]
+) -> list[dict[str, str]] | None:
+    """The store's photos (up to MAX_PICTURES) for a listing with fewer
+    than MIN_PICTURES, or None. Replaces the set rather than appending:
+    our photos came from that same store, so appending would repeat one.
+    Only when the store has at least MIN_PICTURES, so it's never worse."""
+    if len(item.get("pictures") or []) >= MIN_PICTURES:
+        return None
+    facts = source()
+    if facts is None or len(facts.image_urls) < MIN_PICTURES:
+        return None
+    return [{"source": url} for url in facts.image_urls[:MAX_PICTURES]]

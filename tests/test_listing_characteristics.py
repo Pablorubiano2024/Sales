@@ -236,3 +236,71 @@ def test_line_from_the_store_without_the_brand() -> None:
         {"id": "LINE", "value_name": "Professional Plus"}
     ]
     assert lc.derived_values(item, (("Familia", "BN701"),), ["LINE"], CATEGORY) == []
+
+
+def _catalog(model: str, gtin: str, color: str = "Azul", brand: str = "Red Bull") -> dict:
+    return {
+        "attributes": [
+            {"id": "BRAND", "value_name": brand},
+            {"id": "MODEL", "value_name": model},
+            {"id": "COLOR", "value_name": color},
+            {"id": "GTIN", "value_name": gtin},
+        ]
+    }
+
+
+def _speaker(color: str = "Azul Marino") -> dict:
+    return {
+        "attributes": [
+            {"id": "BRAND", "value_name": "Red Bull"},
+            {"id": "MODEL", "value_name": "RB-SK420"},
+            {"id": "COLOR", "value_name": color},
+        ]
+    }
+
+
+def test_catalog_gtin_for_the_same_model_and_colour() -> None:
+    ml = MagicMock()
+    ml.search_catalog_products.return_value = [
+        _catalog("Sk420", "04895184043938"),
+        _catalog("RB-SK460", "04895184041842"),  # another model
+    ]
+    assert lc.catalog_gtin(ml, _speaker()) == "04895184043938"
+
+
+def test_catalog_gtin_rejects_other_colour_suffix_and_disagreement() -> None:
+    ml = MagicMock()
+    ml.search_catalog_products.return_value = [_catalog("Sk420", "04895184043938", "Negro")]
+    assert lc.catalog_gtin(ml, _speaker()) is None
+    ml.search_catalog_products.return_value = [_catalog("RB-SK4201", "04895184043938")]
+    assert lc.catalog_gtin(ml, _speaker()) is None
+    ml.search_catalog_products.return_value = [
+        _catalog("Sk420", "04895184043938"),
+        _catalog("SK420", "04895184041842"),
+    ]
+    assert lc.catalog_gtin(ml, _speaker()) is None
+
+
+def test_catalog_gtin_skips_generic_products() -> None:
+    ml = MagicMock()
+    item = {
+        "attributes": [
+            {"id": "BRAND", "value_name": "Genérico"},
+            {"id": "MODEL", "value_name": "X1"},
+        ]
+    }
+    assert lc.catalog_gtin(ml, item) is None
+    ml.search_catalog_products.assert_not_called()
+
+
+def test_missing_pictures_only_below_three_and_only_with_enough_store_photos() -> None:
+    urls = tuple(f"https://img/{i}.jpg" for i in range(10))
+    facts = lc.SourceFacts(image_urls=urls)
+    assert lc.missing_pictures({"pictures": [{"id": "a"}]}, lambda: facts) == [
+        {"source": u} for u in urls[:6]
+    ]
+    assert lc.missing_pictures({"pictures": [{"id": i} for i in "abc"]}, lambda: facts) is None
+    assert (
+        lc.missing_pictures({"pictures": []}, lambda: lc.SourceFacts(image_urls=urls[:2])) is None
+    )
+    assert lc.missing_pictures({"pictures": []}, lambda: None) is None
