@@ -475,12 +475,12 @@ def decide_publish_price(
     Beach coffee maker went up at 790,900 and was paused against a 665,000
     competitor). Same pricing as a live listing; action "skip" = no publish.
 
-    `without_competitors`: a product nobody else sells goes up at the
-    minimum profitable price instead (the pilot in
+    `without_competitors`: a product with no competitor price goes up at
+    the minimum profitable price instead (capped per run in
     publish_approved_opportunities.py)."""
     if not competitor_prices:
         if without_competitors:
-            return PriceDecision("price", floor, "piloto sin competidor: precio mínimo rentable")
+            return PriceDecision("price", floor, "sin competidor: precio mínimo rentable")
         return PriceDecision("skip", None, "sin precio real de competidores")
     decision = decide_price(floor, floor, competitor_prices, launch_mode=launch_mode)
     return decision if decision.action == "price" else PriceDecision("skip", None, decision.reason)

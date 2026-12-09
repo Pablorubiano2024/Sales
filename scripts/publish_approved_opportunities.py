@@ -58,9 +58,9 @@ Usage:
 
 from __future__ import annotations
 
+import re
 import sys
 import time
-from datetime import date
 from decimal import Decimal
 from functools import cache, partial
 from pathlib import Path
@@ -79,8 +79,13 @@ from backend.app.integrations.rate_limit import RetryOn429Transport  # noqa: E40
 from backend.app.models.analytics import AnalyticsEvent, AnalyticsEventType  # noqa: E402
 from backend.app.models.lifecycle import LifecycleStage, OpportunityLifecycleEvent  # noqa: E402
 from backend.app.models.listing_draft import ListingDraft, ListingDraftStatus  # noqa: E402
-from backend.app.models.marketplace import ListingStatus, Marketplace  # noqa: E402
+from backend.app.models.marketplace import (  # noqa: E402
+    ListingStatus,
+    Marketplace,
+    MarketplaceProduct,
+)
 from backend.app.models.opportunity import Opportunity, OpportunityStatus  # noqa: E402
+from backend.app.models.product import Product  # noqa: E402
 from backend.app.schemas.opportunity import OpportunityCreate  # noqa: E402
 from backend.app.services import category_lookup, listing_service  # noqa: E402
 from backend.app.services.arbitrage_engine import (  # noqa: E402
@@ -121,72 +126,23 @@ LISTING_TYPE_ID = "gold_special"
 RATE_LIMIT_BACKOFF_SECONDS = 30
 MAX_RATE_LIMIT_RETRIES = 3
 
-# Pilot (user, 2026-11-19): lesser-known products that no other seller
-# lists on MercadoLibre go up at the minimum profitable price instead of
-# being skipped for having no competitor to price against. Both sales so
-# far were non-mainstream earbuds. Only these, only until PILOT_UNTIL: if
-# none sells by then, pause them and remove this.
-PILOT_WITHOUT_COMPETITORS = {
-    "FAL-122867765",  # Proyector con WiFi 7500
-    "FAL-125366669",  # Video beam Qxk Full HD
-    "FAL-130048141",  # Proyector TMY 1080P
-    "FAL-144766543",  # Mini proyector Hy-320
-    "FAL-122933419",  # Masajeador percutor Neo Sens + báscula
-    "FAL-157732818",  # Secador Dreame Hair Glory Mix
-    "FAL-158377943",  # Combo alisadora + secador Remington Wet2straight
-}
-PILOT_UNTIL = date(2026, 12, 3)
+# Products with no competitor price (user, 2026-12-08): they go up at the
+# minimum profitable price instead of being skipped. This was a pilot of 47
+# products on 2026-11-19/24 (1 sale, ~152 visits in 20 days; an unsold
+# "Clásica" listing costs nothing, and stock-check pauses stock-outs).
+# Since 2026-11-23 MercadoLibre answers 403 on /products/{id}/items, so no
+# product has competitor prices: at most this many such listings per run,
+# best ROI first, so new listings arrive in daily batches.
+MAX_WITHOUT_COMPETITORS_PER_RUN = 40
 
-# Second batch (user, 2026-11-24): since 2026-11-23 MercadoLibre answers
-# 403 PolicyAgent on GET /products/{id}/items for every catalog product
-# (re-authorizing didn't help), so no product has competitor prices and
-# nothing new could be published. These 40 go up at the minimum profitable
-# price anyway: the best ROI among the approved rows that pass every other
-# check (dry run on 2026-11-24), minus two that would duplicate a live
-# listing (Imusa Infiny Force from Ktronix, LG XBOOM Rock Rojo). Same end
-# date and review as the first pilot.
-PILOT_WITHOUT_COMPETITORS |= {
-    "IMU-432",  # Accesorios para Freidora IMUSA Easy Fry
-    "ALK-7701023115827",  # Licuadora KALLEY K-LPV40 Blanco
-    "FAL-73560515",  # Audifonos bluetooth Klip Xtreme ZoundTune
-    "FAL-72944975",  # Rizador del Pelo Gama Keration Cerámica 220 °C
-    "ALK-5025232965809",  # Audífonos PANASONIC Inalámbricos Bluetooth In Ear TWS
-    "HOM-119413784",  # Ventilador de Pared Recco 40cm, 3 Velocidades Blanco RW
-    "HOM-118663093",  # Licuadora 2.2 Lts 10 Velocidades InfinyforceXL Negro
-    "SON-2558",  # PS5 MARVEL Tokon: Fighting Souls
-    "ALK-7705946478380",  # Audífonos de Diadema KALLEY Inalámbricos Bluetooth Ov
-    "ALK-7705946478373",  # Audífonos de Diadema KALLEY Inalámbricos Bluetooth Ov
-    "FAL-158658503",  # Audifonos Jbl Tune 500 Negro
-    "SON-2411",  # PS5 Ghost of Yotei
-    "FAL-158931840",  # Audífonos Diadema  Auricular Inalámbrico JBL Tune 730
-    "KTR-8806096734162",  # Parlante LG XBOOM Mini Gris 5W
-    "FAL-73397254",  # Audífonos de diadema bluetooth Oracle Red Bull Racing
-    "FAL-73397252",  # Parlante Bluetooth Oracle Red Bull Racing
-    "FAL-73324058",  # Audífonos JBL Bluetooth JBLWBUDS2BLK
-    "JUM-20133766",  # Licuadora Multifuncion Sopas y Batidos en Minutos
-    "KTR-7705946885140",  # Aspiradora KALLEY K-VCR Azul
-    "HOM-137872169",  # Ventilador de Torre 39 Pulgadas
-    "ALK-5025232946846",  # Audífonos PANASONIC Inalámbricos Bluetooth In Ear TWS
-    "HOM-151353311",  # Taladro Percutor 1/2 Pulgada 720 Watts
-    "FAL-122840185",  # Licuadora y Procesador de Alimentos de 700 W Hamilton B
-    "ALK-050875003835",  # Freidora de Aire BLACK+DECKER 4.2 Litros AFBD42 Digital
-    "JUM-20133753",  # Audifonos Bluetooth Inalambricos con Pantalla
-    "FAL-157018320",  # Xiaomi Redmi Watch 6 Active Pantalla AMOLED de 1,85"
-    "FAL-157017522",  # Xiaomi Redmi Watch 6 Active Pantalla AMOLED de 1,85"
-    "HOM-155772774",  # Aspiradora Inalámbrica Barredora Electrolux Erg019 Azu
-    "JUM-20142258",  # Freidora De Aire 8 Litros Digital Para Cocina Saludable
-    "FAL-145256069",  # Licuadora y Procesador de Alimentos Sistema de Cocina H
-    "FAL-73290657",  # Audífonos Soundcore Bluetooth Space One Noise cancelli
-    "KTR-7705946474665",  # Freidora de Aire KALLEY 7.5 Litros K-MAF75 Negro
-    "SON-2368",  # Mouse inalámbrico para juegos INZONE Mouse-A
-    "HOM-118654954",  # Taladro Inalámbrico Rotación 3/8 Pulgada 20V I-L Blac
-    "FAL-73376613",  # Audífonos Soundcore Bluetooth Aerofit 2 IA
-    "FAL-73637397",  # Freidora de Aire PT60 Dreame
-    "FAL-149115142",  # Aspiradora Robot Xiaomi Vacuum S40C LiDAR  Barre y Trap
-    "FAL-122829197",  # Licuadora Profesional Ninja Plus Con Auto Iq 1400 W Ult
-    "KTR-7909569512166",  # Horno Microondas ELECTROLUX 0.7 Pies EMDZ20S8GAB Negro
-    "KIT-430",  # Batidora Classic 4.2 L Onyx Black
-}
+
+def sku_barcode(sku: str) -> str | None:
+    """The barcode in a SKU like ALK-8806096702031 / KTR-8806096702031:
+    Alkosto and Ktronix list the same item under its EAN, so two such
+    products are one item (2026-12-08: the LG XBOOM Rock Rojo was about to
+    go up a second time from Ktronix). Store ids (FAL-, HOM-) are shorter."""
+    match = re.fullmatch(r"[A-Z]+-(\d{12,14})", sku)
+    return match.group(1).lstrip("0") if match else None
 
 
 def _fee_for(
@@ -222,7 +178,23 @@ def main() -> None:
         if marketplace is None:
             sys.exit("No existe el Marketplace 'MercadoLibre Colombia' — corre discovery primero.")
 
-        opportunities = db.query(Opportunity).filter_by(status=OpportunityStatus.APPROVED).all()
+        opportunities = (
+            db.query(Opportunity)
+            .filter_by(status=OpportunityStatus.APPROVED)
+            .order_by(Opportunity.roi.desc())
+            .all()
+        )
+        without_competitors = 0
+        listed_barcodes: set[str] = {
+            code
+            for (sku,) in db.query(Product.sku)
+            .join(MarketplaceProduct, MarketplaceProduct.product_id == Product.id)
+            .filter(
+                MarketplaceProduct.marketplace_id == marketplace.id,
+                MarketplaceProduct.status.in_((ListingStatus.ACTIVE, ListingStatus.PAUSED)),
+            )
+            if (code := sku_barcode(sku))
+        }
         print(f"{len(opportunities)} oportunidades en estado 'approved'.")
         if not confirm:
             print("*** DRY RUN — no se publicará nada real. Usa --confirm para publicar. ***\n")
@@ -258,6 +230,12 @@ def main() -> None:
                     ListingStatus.PAUSED,
                 ):
                     print(f"SKIP  {label}: ya publicado (external_id={existing.external_id})")
+                    skipped += 1
+                    continue
+
+                barcode = sku_barcode(product.sku)
+                if barcode is not None and barcode in listed_barcodes:
+                    print(f"SKIP  {label}: ya hay un aviso del mismo código de barras")
                     skipped += 1
                     continue
 
@@ -328,18 +306,18 @@ def main() -> None:
                     settings.min_net_profit,
                     min_margin=MIN_MARGIN,
                 )
+                market_prices = find_market_prices(
+                    ml_adapter,
+                    draft.title,
+                    attrs.get("brand", ""),
+                    attrs.get("model", ""),
+                    finder=find_catalog,
+                )
                 decision = decide_publish_price(
                     floor,
-                    find_market_prices(
-                        ml_adapter,
-                        draft.title,
-                        attrs.get("brand", ""),
-                        attrs.get("model", ""),
-                        finder=find_catalog,
-                    ),
+                    market_prices,
                     launch_mode=launch_mode,
-                    without_competitors=product.sku in PILOT_WITHOUT_COMPETITORS
-                    and date.today() <= PILOT_UNTIL,
+                    without_competitors=without_competitors < MAX_WITHOUT_COMPETITORS_PER_RUN,
                 )
                 if decision.price is None:
                     print(f"SKIP  {label}: {decision.reason}")
@@ -400,6 +378,9 @@ def main() -> None:
                         f"modelo={attrs.get('model')} atributos_extra={len(extra_attributes)}"
                     )
                     published += 1
+                    without_competitors += not market_prices
+                    if barcode is not None:
+                        listed_barcodes.add(barcode)
                     continue
 
                 # "listing_type.temporarily_unavailable" is a real cooldown
@@ -474,9 +455,13 @@ def main() -> None:
                     f"fotos={len(pictures)}"
                 )
                 published += 1
+                without_competitors += not market_prices
+                if barcode is not None:
+                    listed_barcodes.add(barcode)
 
         print(
             f"\n{'Publicadas' if confirm else 'Se publicarían'}: {published}  Omitidas: {skipped}"
+            f"  (sin competidor: {without_competitors} de {MAX_WITHOUT_COMPETITORS_PER_RUN})"
         )
     finally:
         db.close()
