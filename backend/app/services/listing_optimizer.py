@@ -295,11 +295,25 @@ def listing_keys(product_id: str, item: dict) -> set[str]:
     return keys
 
 
+def shipping_blocker(item: dict) -> str | None:
+    """Why this item can't be sold, or None: MercadoLibre gives bulky
+    items (big TVs, washing machines, gas stoves; 18 listings on
+    2026-12-09) no Mercado Envíos, only shipping "a convenir", and we have
+    no way to deliver those. An item without shipping data passes."""
+    mode = (item.get("shipping") or {}).get("mode")
+    if mode and mode != "me2":
+        return f"sin Mercado Envíos (envío '{mode}'), no lo podemos despachar"
+    return None
+
+
 def reactivation_blocker(item: dict, keys: set[str], live_keys: set[str]) -> str | None:
     """Why a paused item must stay paused regardless of price, or None.
     Only pauses we made — or a sell-out (`out_of_stock`: its last unit
     sold, first sale 2026-10-22; reactivation restocks it) — are ours to
-    undo, and never into a duplicate."""
+    undo, and never into a duplicate, and never one we can't ship."""
+    no_shipping = shipping_blocker(item)
+    if no_shipping:
+        return no_shipping
     sub_status = item.get("sub_status")
     if sub_status == ["out_of_stock"]:
         pass
@@ -556,6 +570,13 @@ def optimize_listing(
         if apply:
             ml.update_listing(listing.external_id, sale_terms=sale_terms)
     keys = listing_keys(listing.product_id, item)
+    no_shipping = None if is_paused else shipping_blocker(item)
+    if no_shipping:
+        result.actions.append(f"PAUSAR: {no_shipping}")
+        result.paused = True
+        if apply:
+            listing_service.pause_listing(db, ml, listing, reason=no_shipping)
+        return result
     if not is_paused:
         live_keys |= keys
 

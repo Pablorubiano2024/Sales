@@ -32,6 +32,7 @@ from backend.app.services.listing_optimizer import (
     reactivation_blocker,
     round_price_down,
     round_price_up,
+    shipping_blocker,
     should_opt_in_catalog,
 )
 
@@ -404,3 +405,14 @@ def test_reactivation_without_competitor_prices_depends_on_why_we_paused(
     assert needs_competitor_check(db_session, unknown, paused_by_us)
     assert not needs_competitor_check(db_session, sold_out, {"sub_status": ["out_of_stock"]})
     ml.update_listing.assert_called_with("MCO2", status="paused")
+
+
+def test_items_without_mercado_envios_are_never_sold() -> None:
+    # Lavadora Mabe 11 kg, 2026-12-09: MercadoLibre gave it shipping
+    # "not_specified" (too big for Mercado Envíos).
+    bulky = {**PAUSED_BY_US, "shipping": {"mode": "not_specified", "free_shipping": True}}
+    assert shipping_blocker(bulky)
+    assert shipping_blocker({"shipping": {"mode": "custom"}})
+    assert shipping_blocker({"shipping": {"mode": "me2"}}) is None
+    assert shipping_blocker({}) is None
+    assert reactivation_blocker(bulky, listing_keys("p1", bulky), set())

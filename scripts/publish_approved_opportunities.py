@@ -104,6 +104,7 @@ from backend.app.services.listing_optimizer import (  # noqa: E402
     is_launch_mode,
     is_origin_opportunity,
     minimum_profitable_price,
+    shipping_blocker,
 )
 from backend.app.services.opportunity_validator import (  # noqa: E402
     MIN_MARGIN,
@@ -448,6 +449,17 @@ def main() -> None:
                 )
                 opp.lifecycle_stage = LifecycleStage.PUBLISHED
                 db.commit()
+
+                # MercadoLibre picks the shipping mode from the package size
+                # only once the item exists: bulky ones get no Mercado
+                # Envíos, and we can't deliver those.
+                info = ml_adapter.get_listing(record.external_id)
+                no_shipping = shipping_blocker(info.raw) if info and info.raw else None
+                if no_shipping:
+                    listing_service.pause_listing(db, ml_adapter, record, reason=no_shipping)
+                    print(f"PAUSADA  {label}: {record.external_id} {no_shipping}")
+                    skipped += 1
+                    continue
 
                 print(
                     f"PUBLICADA  {label}: {record.external_id} {record.url}\n"
