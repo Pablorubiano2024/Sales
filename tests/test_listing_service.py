@@ -274,3 +274,10 @@ def test_listing_description_drops_store_internal_rows_html_and_links() -> None:
         "- Incluye: Cable USB-C, correa\n- Graves mejorados & potentes.\n- Color: Negro\n\n"
         + listing_service.DESCRIPTION_FOOTER
     )
+
+
+def test_listing_description_keeps_only_characters_mercadolibre_accepts() -> None:
+    text = listing_service.listing_description("Audífonos\n- Impedancia: 32 Ω\n- Marca: Sony® 🎧")
+    assert "- Impedancia: 32 ohmios" in text
+    assert "- Marca: Sony® " in text
+    text.encode("latin-1")

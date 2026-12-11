@@ -121,7 +121,11 @@ def listing_description(draft_description: str) -> str:
         for line in draft_description.strip().splitlines()
         if (cleaned := _clean_spec_line(line)) is not None
     ]
-    return "\n".join([*lines, "", DESCRIPTION_FOOTER])
+    text = "\n".join([*lines, "", DESCRIPTION_FOOTER])
+    # MercadoLibre answers "The description must be in plain text" to a
+    # character outside Latin-1 (2026-12-11: headphones' "32 Ω").
+    text = text.replace("Ω", "ohmios")
+    return text.encode("latin-1", errors="ignore").decode("latin-1")
 
 
 def refresh_listing_status(
