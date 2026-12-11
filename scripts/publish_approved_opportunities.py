@@ -450,6 +450,18 @@ def main() -> None:
                 opp.lifecycle_stage = LifecycleStage.PUBLISHED
                 db.commit()
 
+                # Buyers ask what the specs already answer when the
+                # listing has no description (2026-12-11: "does the fan
+                # oscillate?"). A failure here leaves the listing up.
+                if draft.description:
+                    try:
+                        ml_adapter.set_description(
+                            record.external_id,
+                            listing_service.listing_description(draft.description),
+                        )
+                    except RuntimeError as exc:
+                        print(f"       sin descripción: {exc}")
+
                 # MercadoLibre picks the shipping mode from the package size
                 # only once the item exists: bulky ones get no Mercado
                 # Envíos, and we can't deliver those.

@@ -12,6 +12,8 @@ real adapter to be generic over yet.
 
 from __future__ import annotations
 
+import html
+import re
 from collections.abc import Sequence
 from decimal import Decimal
 from typing import Any
@@ -73,6 +75,53 @@ def publish_and_record(
         "Recorded MarketplaceProduct for product=%s -> ML item=%s", product_id, listing.external_id
     )
     return record
+
+
+DESCRIPTION_FOOTER = (
+    "Producto nuevo. Garantía de fábrica de 12 meses. Envío a todo Colombia por Mercado Envíos."
+)
+
+
+# Store spec rows that aren't for buyers: CMS fields (gwSku, Bazaar Voice,
+# ML_MIN_STOCK, banners), media, and the store's own warranty, which can
+# contradict the 12 months the listing's sale terms promise (2026-12-11: a
+# fan's store said "2 años"). Seen across all 189 drafts on 2026-12-11.
+_INTERNAL_SPEC = re.compile(
+    r"garant|^gw|^lin_|^ml_|bazaar|supermodel|back to|video|foto|imagen|banner|"
+    r"manual|requiere|replica|registro sic|\bnit\b|sku",
+    re.IGNORECASE,
+)
+# MercadoLibre moderates descriptions with links or contact data.
+_LINK = re.compile(r"https?:|www\.|@|\.(?:jpe?g|png|gif|webp|pdf)\b", re.IGNORECASE)
+_TAG = re.compile(r"<[^>]*>")
+_FEATURE = re.compile(r"^list feature \d+$", re.IGNORECASE)
+
+
+def _clean_spec_line(line: str) -> str | None:
+    """A draft line, readable and safe to show, or None to drop it."""
+    text = " ".join(html.unescape(_TAG.sub(" ", line)).split())
+    if not text.startswith("- ") or ":" not in text:
+        return text
+    name, value = (part.strip() for part in text[2:].split(":", 1))
+    if not value or _INTERNAL_SPEC.search(name) or _LINK.search(value):
+        return None
+    if _FEATURE.match(name):
+        return f"- {value}"
+    if name.lower() == "in the box":
+        name = "Incluye"
+    return f"- {name}: {value}"
+
+
+def listing_description(draft_description: str) -> str:
+    """The description buyers see: the draft's name and store specs,
+    cleaned of store-internal rows, HTML and links, plus the terms every
+    listing carries."""
+    lines = [
+        cleaned
+        for line in draft_description.strip().splitlines()
+        if (cleaned := _clean_spec_line(line)) is not None
+    ]
+    return "\n".join([*lines, "", DESCRIPTION_FOOTER])
 
 
 def refresh_listing_status(

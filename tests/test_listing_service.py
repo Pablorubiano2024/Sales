@@ -245,3 +245,32 @@ def test_repair_stuck_pictures_ignores_a_listing_waiting_for_a_catalog_decision(
 
     assert listing_service.repair_stuck_pictures(adapter, record, ["https://x/1.jpg"]) is False
     assert adapter.update_calls == []
+
+
+def test_listing_description_drops_store_warranty_and_adds_our_terms() -> None:
+    draft = (
+        "Ventilador de Torre\n\nEspecificaciones:\n- Potencia: 45 W\n"
+        "- Detalle de la garantía: 2 años\n- Garantía: 12 Meses\n"
+    )
+    text = listing_service.listing_description(draft)
+    assert "garant" not in text.split("\n\n")[1].lower()
+    assert "2 años" not in text
+    assert "- Potencia: 45 W" in text
+    assert text.endswith(listing_service.DESCRIPTION_FOOTER)
+
+
+def test_listing_description_drops_store_internal_rows_html_and_links() -> None:
+    draft = (
+        "Parlante ULT FIELD 3\n\nEspecificaciones:\n"
+        "- Bazaar Voice Stars: 4.70\n- ML_MIN_STOCK: 2\n- gwSku: 123\n"
+        '- In the Box: <div class="item">Cable USB-C, correa</div>\n'
+        "- List Feature 1: <span></span> Graves mejorados &amp; potentes.\n"
+        "- Foto Editorial: https://x.s3.amazonaws.com/a.jpg\n"
+        "- Emocionales: ver www.tienda.com\n- Color: Negro\n- Vacío: <span></span>\n"
+    )
+    text = listing_service.listing_description(draft)
+    assert text == (
+        "Parlante ULT FIELD 3\n\nEspecificaciones:\n"
+        "- Incluye: Cable USB-C, correa\n- Graves mejorados & potentes.\n- Color: Negro\n\n"
+        + listing_service.DESCRIPTION_FOOTER
+    )

@@ -548,3 +548,40 @@ def test_get_price_benchmark(
         adapter._authenticated = True  # noqa: SLF001
         adapter._access_token = "tok"  # noqa: SLF001
         assert adapter.get_price_benchmark("MCO4670160236") == expected
+
+
+def test_set_description_posts_then_replaces_an_existing_one(db_session: Session) -> None:
+    calls: list[tuple[str, dict]] = []
+    has_description = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal has_description
+        assert request.url.path == "/items/MCO1/description"
+        calls.append((request.method, json.loads(request.content)))
+        if request.method == "POST" and has_description:
+            return httpx.Response(
+                400, json={"message": "Item already has a description, use PUT instead"}
+            )
+        has_description = True
+        return httpx.Response(200, json={"plain_text": "x"})
+
+    with MercadoLibreAdapter(db_session, transport=httpx.MockTransport(handler)) as adapter:
+        adapter._authenticated = True  # noqa: SLF001 — bypass auth for this unit test
+        adapter._access_token = "tok"  # noqa: SLF001
+        adapter.set_description("MCO1", "primera")
+        adapter.set_description("MCO1", "segunda")
+
+    assert calls == [
+        ("POST", {"plain_text": "primera"}),
+        ("POST", {"plain_text": "segunda"}),
+        ("PUT", {"plain_text": "segunda"}),
+    ]
+
+
+def test_set_description_raises_on_other_errors(db_session: Session) -> None:
+    transport = httpx.MockTransport(lambda r: httpx.Response(500, text="boom"))
+    with MercadoLibreAdapter(db_session, transport=transport) as adapter:
+        adapter._authenticated = True  # noqa: SLF001
+        adapter._access_token = "tok"  # noqa: SLF001
+        with pytest.raises(RuntimeError, match="set_description failed"):
+            adapter.set_description("MCO1", "texto")

@@ -374,6 +374,25 @@ class MercadoLibreAdapter(MarketplaceAdapter):
             raw=data,
         )
 
+    def set_description(self, external_id: str, plain_text: str) -> None:
+        """Give an item its description. MercadoLibre takes a new one by
+        POST /items/{id}/description and answers 400 "Item already has a
+        description, use PUT instead" when one exists (both checked live
+        2026-12-11), so a second call replaces it with PUT."""
+        if not self._authenticated or self._access_token is None:
+            raise RuntimeError("Call authenticate() before set_description().")
+        url = f"/items/{external_id}/description"
+        headers = {"Authorization": f"Bearer {self._access_token}"}
+        body = {"plain_text": plain_text}
+        response = self._client.post(url, headers=headers, json=body)
+        if response.status_code == 400 and "use PUT" in response.text:
+            response = self._client.put(url, headers=headers, json=body)
+        if response.status_code not in (200, 201):
+            logger.error("MercadoLibre set_description failed: %s", response.text)
+            raise RuntimeError(
+                f"MercadoLibre set_description failed ({response.status_code}): {response.text}"
+            )
+
     def update_price(self, external_id: str, price: Decimal) -> None:
         # Same COP-decimal-precision constraint as create_listing (see its
         # docstring) — a whole-number Decimal must be sent as an int.
