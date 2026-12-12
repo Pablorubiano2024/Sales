@@ -110,6 +110,10 @@ from backend.app.services.opportunity_validator import (  # noqa: E402
     MIN_MARGIN,
     validate_opportunity,
 )
+from backend.app.services.shipping_history import (  # noqa: E402
+    collect_outcomes,
+    learn_unshippable,
+)
 
 logger = get_logger(__name__)
 
@@ -220,6 +224,13 @@ def main() -> None:
             # One catalog search per product: it fills missing attributes
             # (generate_draft) and prices the listing (find_market_prices).
             find_catalog = cache(partial(find_identical_catalog_product, ml_adapter))
+            # Skip what MercadoLibre will give no Mercado Envíos: on
+            # 2026-12-10 bulky items took 20 of the 40 slots, paused at once.
+            unshippable = learn_unshippable(collect_outcomes(db, ml_adapter))
+            print(
+                f"Sin Mercado Envíos: {len(unshippable.categories)} categorías, "
+                f"tamaños {unshippable.min_inches or '-'}"
+            )
 
             for opp in opportunities:
                 product = opp.product
@@ -283,6 +294,11 @@ def main() -> None:
                     skipped += 1
                     continue
                 draft = draft_or_error
+                bulky = unshippable.reason(draft.category_id, product.name)
+                if bulky:
+                    print(f"SKIP  {label}: {bulky}")
+                    skipped += 1
+                    continue
                 attrs = json.loads(draft.attributes or "{}")
 
                 # The real "Clásica" commission is category-specific (16.5%
