@@ -104,6 +104,7 @@ from backend.app.services.listing_optimizer import (  # noqa: E402
     is_launch_mode,
     is_origin_opportunity,
     minimum_profitable_price,
+    not_new_blocker,
     shipping_blocker,
 )
 from backend.app.services.opportunity_validator import (  # noqa: E402
@@ -235,6 +236,11 @@ def main() -> None:
             for opp in opportunities:
                 product = opp.product
                 label = f"[{product.sku}] {product.name[:60]}"
+                not_new = not_new_blocker(product.name)
+                if not_new:
+                    print(f"SKIP  {label}: {not_new}")
+                    skipped += 1
+                    continue
 
                 existing = listing_service.get_listing(db, product.id, marketplace.id)
                 if existing is not None and existing.status in (

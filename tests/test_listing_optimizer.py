@@ -416,3 +416,23 @@ def test_items_without_mercado_envios_are_never_sold() -> None:
     assert shipping_blocker({"shipping": {"mode": "me2"}}) is None
     assert shipping_blocker({}) is None
     assert reactivation_blocker(bulky, listing_keys("p1", bulky), set())
+
+
+def test_display_refurbished_and_used_units_are_never_listed_as_new() -> None:
+    from backend.app.services.listing_optimizer import not_new_blocker
+
+    for name in (
+        "Video Beam Proyector Epson X39 Xga 3500 Lumenes Hdmi Exhibicion + Maleta",
+        "Proyector ex7260 WXGA 3600 Lumens HD clases Exhibición",
+        'TV Reacondicionado CHALLENGER 32" Pulgadas',
+        "Lavadora Reacondicionada MABE 14 Kilos",
+        "iPhone 13 Open Box 128GB",
+        "Celular Usado Samsung A54",
+    ):
+        assert not_new_blocker(name), name
+    for name in (
+        "Proyector Epson Powerlite x41+ 3600 Lumens XGA",
+        "Licuadora Ninja Auto-iQ BN801LA",
+        "Aspiradora Black+Decker de uso rudo",
+    ):
+        assert not_new_blocker(name) is None, name

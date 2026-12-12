@@ -87,6 +87,7 @@ and only writes when `apply=True`.
 from __future__ import annotations
 
 import functools
+import re
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -304,6 +305,23 @@ def shipping_blocker(item: dict) -> str | None:
     if mode and mode != "me2":
         return f"sin Mercado Envíos (envío '{mode}'), no lo podemos despachar"
     return None
+
+
+# A product the store sells as a display, refurbished or used unit: we list
+# everything as new, so a buyer would get something else (2026-12-12: an
+# Epson projector "Exhibicion" went up as new; 31 such products seen).
+_NOT_NEW = re.compile(
+    r"exhibici[oó]n|reacondicionad[oa]|open\s?box|\busad[oa]s?\b|segunda mano|refurbish",
+    re.IGNORECASE,
+)
+
+
+def not_new_blocker(product_name: str) -> str | None:
+    """Why this product must not be listed as new, or None. Reads our
+    product's full name: MercadoLibre shortens the item title
+    ("... Hdmi Exhibi Blanco")."""
+    match = _NOT_NEW.search(product_name)
+    return f"no es nuevo ('{match.group(0)}' en el nombre)" if match else None
 
 
 def reactivation_blocker(item: dict, keys: set[str], live_keys: set[str]) -> str | None:
@@ -570,6 +588,16 @@ def optimize_listing(
         if apply:
             ml.update_listing(listing.external_id, sale_terms=sale_terms)
     keys = listing_keys(listing.product_id, item)
+    not_new = not_new_blocker(listing.product.name)
+    if not_new:
+        if is_paused:
+            result.skipped = f"sigue pausado: {not_new}"
+            return result
+        result.actions.append(f"PAUSAR: {not_new}")
+        result.paused = True
+        if apply:
+            listing_service.pause_listing(db, ml, listing, reason=not_new)
+        return result
     no_shipping = None if is_paused else shipping_blocker(item)
     if no_shipping:
         result.actions.append(f"PAUSAR: {no_shipping}")
