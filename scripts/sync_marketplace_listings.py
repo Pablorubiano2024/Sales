@@ -16,6 +16,13 @@ For each MarketplaceProduct currently ACTIVE on MercadoLibre:
      after this in the same workflow and owns pricing (see
      backend/app/services/listing_optimizer.py).
 
+The other stores tracked for the same product (an Alkosto row next to a
+Ktronix origin, same EAN) get their price and stock refreshed too, at most
+every OTHER_STORE_MAX_AGE: a sale's purchase is priced at the cheapest
+store checked in the last day (order_router.select_best_supplier), and
+until 2026-12-13 those rows kept prices from weeks before. They never
+pause or reprice a listing.
+
 PAUSED listings get steps 1 and 2 too (fresh buy price, stock and
 classification) so the optimizer, which runs next, can reactivate the
 ones that are profitable again under its ROI gate. Before 2026-10-15
@@ -33,6 +40,7 @@ Usage:
 from __future__ import annotations
 
 import sys
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -46,7 +54,7 @@ from backend.app.integrations.mercadolibre import MercadoLibreAdapter  # noqa: E
 from backend.app.jobs.discovery import build_opportunity_inputs  # noqa: E402
 from backend.app.models.marketplace import ListingStatus, MarketplaceProduct  # noqa: E402
 from backend.app.models.opportunity import OpportunityStatus  # noqa: E402
-from backend.app.models.source import Source  # noqa: E402
+from backend.app.models.source import Source, SourceProduct  # noqa: E402
 from backend.app.services import listing_draft_service, listing_service  # noqa: E402
 from backend.app.services.arbitrage_engine import evaluate_opportunity  # noqa: E402
 from backend.app.services.listing_optimizer import origin_source  # noqa: E402
@@ -66,12 +74,50 @@ SUPPORTED_SOURCES = listing_draft_service.SUPPORTED_SOURCES
 # keeping live.
 VIABLE_STATUSES = {OpportunityStatus.APPROVED, OpportunityStatus.PROMISING}
 
+# How old another store's price may get before it is fetched again. This
+# job runs every 15 minutes, so 12 hours keeps those rows inside the one-day
+# window select_best_supplier trusts without fetching every store each run.
+OTHER_STORE_MAX_AGE = timedelta(hours=12)
+
+
+def refresh_other_stores(db, origin: SourceProduct) -> int:
+    """Price and stock of the product's non-origin stores older than
+    OTHER_STORE_MAX_AGE, fetched live. A store that doesn't answer is out
+    of stock until it does. Returns how many rows were fetched."""
+    cutoff = utcnow() - OTHER_STORE_MAX_AGE
+    fetched = 0
+    rows = db.query(SourceProduct).filter(
+        SourceProduct.product_id == origin.product_id, SourceProduct.id != origin.id
+    )
+    for row in rows:
+        if row.last_checked_at and row.last_checked_at >= cutoff:
+            continue
+        source = db.get(Source, row.source_id)
+        adapter_cls = SUPPORTED_SOURCES.get(source.name if source else "")
+        if adapter_cls is None or not row.external_id:
+            continue
+        try:
+            with adapter_cls() as adapter:
+                live = adapter.get_product(row.external_id)
+        except Exception as exc:  # one store's outage must not stop the check
+            logger.warning("Otra tienda %s falló: %s", source.name, exc)
+            live = None
+        if live is None:
+            row.stock_available = False
+        else:
+            row.current_price = live.price
+            row.stock_available = live.stock_available
+        row.last_checked_at = utcnow()
+        db.commit()
+        fetched += 1
+    return fetched
+
 
 def main() -> None:
     init_db()
     settings = get_settings()
     db = SessionLocal()
-    paused = unchanged = skipped = 0
+    paused = unchanged = skipped = others_checked = 0
     try:
         # Includes PAUSED, not just ACTIVE: a freshly created item's status
         # can be a transient value (e.g. "paused" pending MercadoLibre's
@@ -116,6 +162,7 @@ def main() -> None:
                     skipped += 1
                     continue
                 assert source_product.external_id is not None
+                others_checked += refresh_other_stores(db, source_product)
 
                 with adapter_cls() as source_adapter:
                     live = source_adapter.get_product(source_product.external_id)
@@ -168,7 +215,10 @@ def main() -> None:
                 # would undo that every day.
                 unchanged += 1
 
-        print(f"\nPausadas: {paused}  Sin cambios: {unchanged}  Omitidas: {skipped}")
+        print(
+            f"\nPausadas: {paused}  Sin cambios: {unchanged}  Omitidas: {skipped}  "
+            f"Otras tiendas actualizadas: {others_checked}"
+        )
     finally:
         db.close()
 

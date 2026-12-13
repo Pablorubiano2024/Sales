@@ -19,6 +19,7 @@ IS real: in-stock sources only, cheapest current_price among them.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal
@@ -27,10 +28,12 @@ from sqlalchemy.orm import Session
 
 from backend.app.core.logging import get_logger
 from backend.app.core.time import utcnow
+from backend.app.jobs.discovery import build_sku
 from backend.app.models.analytics import AnalyticsEvent, AnalyticsEventType
 from backend.app.models.lifecycle import LifecycleStage, OpportunityLifecycleEvent
 from backend.app.models.opportunity import Opportunity
 from backend.app.models.order import Order, OrderStatus
+from backend.app.models.product import Product
 from backend.app.models.source import Source, SourceProduct
 from backend.app.services.pricing_engine import calculate_margin, calculate_net_profit
 
@@ -43,21 +46,51 @@ class SupplierChoice:
     source: Source
 
 
-# The stock check refreshes only a listing's origin store; another store's
-# row for the same product can sit unchecked for weeks at an old price.
+# Another store's row is trusted only when its price was checked in the last
+# day: until 2026-12-13 the stock check refreshed only a listing's origin
+# store, and a sale was priced at an Alkosto row from weeks before.
 FRESH_PRICE_WINDOW = timedelta(days=1)
 
 
+def _barcode(external_id: str | None) -> str | None:
+    """An EAN/UPC store id (Alkosto and Ktronix list items under it)."""
+    match = re.fullmatch(r"\d{12,14}", external_id or "")
+    return match.group(0).lstrip("0") if match else None
+
+
+def _same_item(product: Product, rows: list[SourceProduct]) -> list[SourceProduct]:
+    """The rows that are the listed item itself: its origin store (the one
+    its SKU was built from) and stores carrying the same barcode. Discovery
+    also attaches look-alikes from other stores (checked 2026-12-13: a
+    179,900 air fryer next to a 1,339,900 one); buying one of those would
+    ship the wrong product. Without a known origin, every row counts."""
+    origin = next(
+        (
+            row
+            for row in rows
+            if row.external_id and build_sku(row.source.name, row.external_id) == product.sku
+        ),
+        None,
+    )
+    if origin is None:
+        return rows
+    code = _barcode(origin.external_id)
+    return [row for row in rows if row is origin or (code and _barcode(row.external_id) == code)]
+
+
 def select_best_supplier(db: Session, product_id: str) -> SupplierChoice | None:
-    """Cheapest in-stock, real SourceProduct tracked for this Product,
-    among prices checked in the last day; only when none is that fresh,
-    among all of them. None when nothing is in stock anywhere we track it."""
+    """Cheapest in-stock store selling this very item (_same_item), among
+    prices checked in the last day; only when none is that fresh, among all
+    of them. None when it is in stock nowhere we track it."""
     candidates = (
         db.query(SourceProduct)
         .filter_by(product_id=product_id, stock_available=True)
         .order_by(SourceProduct.current_price.asc())
         .all()
     )
+    product = db.get(Product, product_id)
+    if product is not None:
+        candidates = _same_item(product, candidates)
     if not candidates:
         return None
     cutoff = utcnow() - FRESH_PRICE_WINDOW

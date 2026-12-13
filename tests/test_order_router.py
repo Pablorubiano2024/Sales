@@ -120,6 +120,35 @@ def test_select_best_supplier_ignores_a_cheaper_price_not_checked_lately(
     assert choice.source_product.id == stale.id
 
 
+def test_select_best_supplier_never_buys_a_look_alike_from_another_store(
+    db_session: Session,
+) -> None:
+    product = Product(sku="KTR-7909569512166", name="Microondas Electrolux")
+    db_session.add(product)
+    db_session.commit()
+    origin = _make_source_product(
+        db_session, product, source_name="Ktronix", price=Decimal("219900")
+    )
+    origin.external_id = "7909569512166"
+    same = _make_source_product(db_session, product, source_name="Alkosto", price=Decimal("214900"))
+    same.external_id = "07909569512166"
+    look_alike = _make_source_product(
+        db_session, product, source_name="Falabella", price=Decimal("99900")
+    )
+    look_alike.external_id = "157019536"
+    db_session.commit()
+
+    choice = select_best_supplier(db_session, product.id)
+    assert choice is not None
+    assert choice.source_product.id == same.id
+
+    same.stock_available = False
+    db_session.commit()
+    choice = select_best_supplier(db_session, product.id)
+    assert choice is not None
+    assert choice.source_product.id == origin.id
+
+
 def test_create_order_from_sale_picks_supplier_and_computes_profit(db_session: Session) -> None:
     product = _make_product(db_session)
     _make_source_product(db_session, product, source_name="Falabella", price=Decimal("100000"))
