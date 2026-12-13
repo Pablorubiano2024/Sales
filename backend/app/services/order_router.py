@@ -20,6 +20,7 @@ IS real: in-stock sources only, cheapest current_price among them.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import timedelta
 from decimal import Decimal
 
 from sqlalchemy.orm import Session
@@ -42,9 +43,15 @@ class SupplierChoice:
     source: Source
 
 
+# The stock check refreshes only a listing's origin store; another store's
+# row for the same product can sit unchecked for weeks at an old price.
+FRESH_PRICE_WINDOW = timedelta(days=1)
+
+
 def select_best_supplier(db: Session, product_id: str) -> SupplierChoice | None:
-    """Cheapest in-stock, real SourceProduct tracked for this Product.
-    None when nothing is currently in stock anywhere we track it."""
+    """Cheapest in-stock, real SourceProduct tracked for this Product,
+    among prices checked in the last day; only when none is that fresh,
+    among all of them. None when nothing is in stock anywhere we track it."""
     candidates = (
         db.query(SourceProduct)
         .filter_by(product_id=product_id, stock_available=True)
@@ -53,7 +60,9 @@ def select_best_supplier(db: Session, product_id: str) -> SupplierChoice | None:
     )
     if not candidates:
         return None
-    chosen = candidates[0]
+    cutoff = utcnow() - FRESH_PRICE_WINDOW
+    fresh = [sp for sp in candidates if sp.last_checked_at and sp.last_checked_at >= cutoff]
+    chosen = (fresh or candidates)[0]
     return SupplierChoice(source_product=chosen, source=chosen.source)
 
 

@@ -96,6 +96,30 @@ def test_select_best_supplier_picks_cheapest_in_stock(db_session: Session) -> No
     assert choice.source.name == "Cheap"
 
 
+def test_select_best_supplier_ignores_a_cheaper_price_not_checked_lately(
+    db_session: Session,
+) -> None:
+    product = _make_product(db_session)
+    stale = _make_source_product(
+        db_session, product, source_name="Alkosto", price=Decimal("209900")
+    )
+    stale.last_checked_at = utcnow() - timedelta(days=15)
+    fresh = _make_source_product(
+        db_session, product, source_name="Ktronix", price=Decimal("219900")
+    )
+    db_session.commit()
+
+    choice = select_best_supplier(db_session, product.id)
+    assert choice is not None
+    assert choice.source_product.id == fresh.id
+
+    fresh.last_checked_at = utcnow() - timedelta(days=3)
+    db_session.commit()
+    choice = select_best_supplier(db_session, product.id)
+    assert choice is not None
+    assert choice.source_product.id == stale.id
+
+
 def test_create_order_from_sale_picks_supplier_and_computes_profit(db_session: Session) -> None:
     product = _make_product(db_session)
     _make_source_product(db_session, product, source_name="Falabella", price=Decimal("100000"))
