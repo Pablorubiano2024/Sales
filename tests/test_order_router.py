@@ -148,6 +148,10 @@ def test_select_best_supplier_never_buys_a_look_alike_from_another_store(
     assert choice is not None
     assert choice.source_product.id == origin.id
 
+    origin.stock_available = False
+    db_session.commit()
+    assert select_best_supplier(db_session, product.id) is None
+
 
 def test_create_order_from_sale_picks_supplier_and_computes_profit(db_session: Session) -> None:
     product = _make_product(db_session)

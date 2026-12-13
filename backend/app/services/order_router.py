@@ -82,15 +82,18 @@ def select_best_supplier(db: Session, product_id: str) -> SupplierChoice | None:
     """Cheapest in-stock store selling this very item (_same_item), among
     prices checked in the last day; only when none is that fresh, among all
     of them. None when it is in stock nowhere we track it."""
-    candidates = (
+    rows = (
         db.query(SourceProduct)
-        .filter_by(product_id=product_id, stock_available=True)
+        .filter_by(product_id=product_id)
         .order_by(SourceProduct.current_price.asc())
         .all()
     )
     product = db.get(Product, product_id)
     if product is not None:
-        candidates = _same_item(product, candidates)
+        # The origin is found among all rows: when it is out of stock, the
+        # look-alikes must still be left out.
+        rows = _same_item(product, rows)
+    candidates = [row for row in rows if row.stock_available]
     if not candidates:
         return None
     cutoff = utcnow() - FRESH_PRICE_WINDOW

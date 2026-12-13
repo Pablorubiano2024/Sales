@@ -42,6 +42,7 @@ from backend.app.models.order import (
     SaleAlert,
 )
 from backend.app.models.source import Source, SourceProduct
+from backend.app.services.order_router import select_best_supplier
 
 logger = get_logger(__name__)
 
@@ -114,6 +115,15 @@ class AlertRun:
 
 
 def _source_url(db: Session, order: Order) -> str | None:
+    """The store the alert's purchase price is from, when it still asks
+    that price; otherwise the listing's origin store."""
+    choice = select_best_supplier(db, order.product_id)
+    if (
+        choice
+        and choice.source_product.url
+        and (choice.source_product.current_price * order.quantity == order.supplier_price)
+    ):
+        return choice.source_product.url
     opportunity = db.get(Opportunity, order.opportunity_id) if order.opportunity_id else None
     if opportunity is None:
         return None
