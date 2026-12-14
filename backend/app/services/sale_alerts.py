@@ -90,9 +90,23 @@ class SlackClient:
             return None
         return body
 
-    def post(self, channel: str, text: str) -> str | None:
-        data = self._call("chat.postMessage", json={"channel": channel, "text": text})
+    def post(self, channel: str, text: str, thread_ts: str | None = None) -> str | None:
+        payload = {"channel": channel, "text": text}
+        if thread_ts:
+            payload["thread_ts"] = thread_ts
+        data = self._call("chat.postMessage", json=payload)
         return data.get("ts") if data else None
+
+    def pending_reply(self, channel: str, ts: str) -> str | None:
+        """The last message in this message's thread when a person (not a
+        bot) wrote it: once the bot answers in the thread, nothing is
+        pending until someone writes again. Needs the bot's
+        channels:history scope; None when it can't read the thread."""
+        data = self._call("conversations.replies", data={"channel": channel, "ts": ts})
+        replies = [m for m in (data or {}).get("messages") or [] if m.get("ts") != ts]
+        if not replies or replies[-1].get("bot_id"):
+            return None
+        return str(replies[-1].get("text") or "").strip() or None
 
     def is_acknowledged(self, channel: str, ts: str) -> bool:
         """A check reaction (CHECK_REACTIONS) on this very message."""

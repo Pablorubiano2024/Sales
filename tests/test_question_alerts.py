@@ -85,3 +85,65 @@ def test_answered_question_stops_alerting(db_session: Session) -> None:
     alert = db_session.query(QuestionAlert).one()
     assert alert.answered_at == NOW + timedelta(hours=2)
     assert len(posts) == 1
+
+
+def _threaded_slack(posts: list[tuple[str, str | None]], replies: list[dict]) -> SlackClient:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("conversations.replies"):
+            return httpx.Response(200, json={"ok": True, "messages": replies})
+        body = json.loads(request.content)
+        posts.append((body["text"], body.get("thread_ts")))
+        if body.get("thread_ts"):
+            replies.append({"ts": "bot", "text": body["text"], "bot_id": "B1"})
+        return httpx.Response(200, json={"ok": True, "ts": f"ts{len(posts)}"})
+
+    return SlackClient("token", transport=httpx.MockTransport(handler))
+
+
+def test_a_reply_in_the_slack_thread_is_posted_as_the_answer(db_session: Session) -> None:
+    posts: list[tuple[str, str | None]] = []
+    replies = [
+        {"ts": "ts1", "text": "pregunta", "bot_id": "B1"},
+        {"ts": "ts1.1", "text": "Sí, 12 meses de garantía de fábrica."},
+    ]
+    answered: list[tuple[str, str, str]] = []
+    slack = _threaded_slack(posts, replies)
+
+    run_question_alerts(db_session, slack, "C1", [QUESTION], now=NOW)
+    run = run_question_alerts(
+        db_session,
+        slack,
+        "C1",
+        [QUESTION],
+        answer=lambda *args: answered.append(args),
+        now=NOW + timedelta(minutes=15),
+    )
+
+    assert answered == [("13000000001", "MCO2236126911", "Sí, 12 meses de garantía de fábrica.")]
+    assert run.answered_from_slack == 1
+    assert posts[-1] == ("✅ Respondida en MercadoLibre.", "ts1")
+    alert = db_session.query(QuestionAlert).one()
+    assert alert.answered_at is not None
+
+
+def test_a_refused_answer_is_reported_in_the_thread(db_session: Session) -> None:
+    posts: list[tuple[str, str | None]] = []
+    slack = _threaded_slack(posts, [{"ts": "ts1.1", "text": "Sí"}])
+
+    def refuse(*_args: str) -> None:
+        raise RuntimeError("item under_review")
+
+    run_question_alerts(db_session, slack, "C1", [QUESTION], now=NOW)
+    run = run_question_alerts(
+        db_session, slack, "C1", [QUESTION], answer=refuse, now=NOW + timedelta(minutes=15)
+    )
+
+    assert run.answered_from_slack == 0
+    assert "no aceptó" in posts[-1][0]
+    assert posts[-1][1] == "ts1"
+
+    again = run_question_alerts(
+        db_session, slack, "C1", [QUESTION], answer=refuse, now=NOW + timedelta(minutes=30)
+    )
+    assert again.answered_from_slack == 0
+    assert sum("no aceptó" in text for text, _ in posts) == 1  # not repeated

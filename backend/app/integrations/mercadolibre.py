@@ -374,6 +374,28 @@ class MercadoLibreAdapter(MarketplaceAdapter):
             raw=data,
         )
 
+    def answer_question(self, question_id: str, item_id: str, text: str) -> None:
+        """POST /answers. MercadoLibre refuses an answer on a paused item
+        ("Item must be active", seen 2026-12-11), and an unanswered
+        question hurts the seller's reputation even then (owner,
+        2026-12-14): the item is activated for the answer and paused again
+        right after, whatever happens. Raises RuntimeError on failure."""
+        if not self._authenticated or self._access_token is None:
+            raise RuntimeError("Call authenticate() before answer_question().")
+        body = {"question_id": int(question_id), "text": text}
+        headers = {"Authorization": f"Bearer {self._access_token}"}
+        response = self._client.post("/answers", headers=headers, json=body)
+        if response.status_code == 400 and "must be active" in response.text.lower():
+            self.update_listing(item_id, status="active")
+            try:
+                response = self._client.post("/answers", headers=headers, json=body)
+            finally:
+                self.update_listing(item_id, status="paused")
+        if response.status_code not in (200, 201):
+            raise RuntimeError(
+                f"MercadoLibre answer_question failed ({response.status_code}): {response.text}"
+            )
+
     def set_description(self, external_id: str, plain_text: str) -> None:
         """Give an item its description. MercadoLibre takes a new one by
         POST /items/{id}/description and answers 400 "Item already has a

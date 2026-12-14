@@ -585,3 +585,48 @@ def test_set_description_raises_on_other_errors(db_session: Session) -> None:
         adapter._access_token = "tok"  # noqa: SLF001
         with pytest.raises(RuntimeError, match="set_description failed"):
             adapter.set_description("MCO1", "texto")
+
+
+def test_answer_question_on_a_paused_item_activates_it_only_for_the_answer(
+    db_session: Session,
+) -> None:
+    calls: list[tuple[str, str, dict]] = []
+    active = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal active
+        body = json.loads(request.content)
+        calls.append((request.method, request.url.path, body))
+        if request.url.path == "/answers":
+            if not active:
+                return httpx.Response(400, json={"message": "Item must be active"})
+            return httpx.Response(200, json={"status": "ANSWERED"})
+        active = body["status"] == "active"
+        return httpx.Response(
+            200,
+            json={"id": "MCO1", "title": "x", "price": 1, "currency_id": "COP", "status": "x"},
+        )
+
+    with MercadoLibreAdapter(db_session, transport=httpx.MockTransport(handler)) as adapter:
+        adapter._authenticated = True  # noqa: SLF001
+        adapter._access_token = "tok"  # noqa: SLF001
+        adapter.answer_question("55", "MCO1", "12 meses")
+
+    assert [(m, p) for m, p, _ in calls] == [
+        ("POST", "/answers"),
+        ("PUT", "/items/MCO1"),
+        ("POST", "/answers"),
+        ("PUT", "/items/MCO1"),
+    ]
+    assert calls[0][2] == {"question_id": 55, "text": "12 meses"}
+    assert calls[-1][2] == {"status": "paused"}
+    assert active is False
+
+
+def test_answer_question_raises_on_other_errors(db_session: Session) -> None:
+    transport = httpx.MockTransport(lambda r: httpx.Response(403, text="forbidden"))
+    with MercadoLibreAdapter(db_session, transport=transport) as adapter:
+        adapter._authenticated = True  # noqa: SLF001
+        adapter._access_token = "tok"  # noqa: SLF001
+        with pytest.raises(RuntimeError, match="answer_question failed"):
+            adapter.answer_question("55", "MCO1", "texto")

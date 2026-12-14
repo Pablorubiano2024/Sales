@@ -51,10 +51,13 @@ def main() -> None:
                 if unanswered is None:
                     print("No se pudieron leer las preguntas — sin alertas de preguntas.")
                     return
-                questions = run_question_alerts(db, slack, settings.slack_sales_channel, unanswered)
+                questions = run_question_alerts(
+                    db, slack, settings.slack_sales_channel, unanswered, answer=ml.answer_question
+                )
                 print(
                     f"Preguntas sin responder: {len(unanswered)}  Alertas: {questions.sent}  "
-                    f"Respondidas: {questions.answered}"
+                    f"Respondidas: {questions.answered}  "
+                    f"Respondidas desde Slack: {questions.answered_from_slack}"
                 )
             finally:
                 slack.close()
