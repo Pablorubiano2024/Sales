@@ -38,6 +38,7 @@ needing an accurate stock check should use `get_stock`/`get_product`.
 
 from __future__ import annotations
 
+import html
 import json
 import re
 from decimal import Decimal, InvalidOperation
@@ -73,6 +74,14 @@ def _extract_next_data(html: str) -> dict[str, Any] | None:
         return json.loads(match.group(1))
     except json.JSONDecodeError:
         return None
+
+
+def _plain_text(*parts: object) -> str | None:
+    """Falabella's descriptions are HTML, sometimes escaped twice."""
+    text = " ".join(str(p) for p in parts if p)
+    text = re.sub(r"<[^>]+>", " ", html.unescape(html.unescape(text)))
+    text = re.sub(r"\s+", " ", text.replace("\xa0", " ")).strip()
+    return text or None
 
 
 def _parse_cop_price(raw: str) -> Decimal | None:
@@ -326,6 +335,8 @@ class FalabellaSourceAdapter(SourceAdapter):
             image_urls=image_urls,
             brand=product.get("brandName") or None,
             specifications=specifications,
+            description=_plain_text(product.get("description"), product.get("longDescription")),
+            seller=((product.get("sellerInfo") or {}).get("sellerName") or None),
         )
 
     def get_price(self, external_id: str) -> Decimal | None:

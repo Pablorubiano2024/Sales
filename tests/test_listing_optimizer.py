@@ -436,3 +436,19 @@ def test_display_refurbished_and_used_units_are_never_listed_as_new() -> None:
         "Aspiradora Black+Decker de uso rudo",
     ):
         assert not_new_blocker(name) is None, name
+
+
+def test_display_units_are_caught_by_the_store_description_or_seller() -> None:
+    from backend.app.services.listing_optimizer import not_new_blocker
+
+    name = "Proyector Epson Powerlite x41+ 3600 Lumens XGA 1024 * 768"
+    assert not_new_blocker(name) is None
+    by_description = not_new_blocker(
+        name, "PRODUCTO NUEVO - Exhibicion se entrega en Maleta y Caja OEM", "Novapunto"
+    )
+    assert by_description and "descripción" in by_description
+    by_seller = not_new_blocker("Video Beam Proyector Epson 3220", None, "Lo Economico Colombia")
+    assert by_seller and "Lo Economico Colombia" in by_seller
+    # "caUSADOs" in a warranty text is not "usado".
+    assert not_new_blocker(name, "No cubre daños causados por golpes", "Falabella") is None
+    assert not_new_blocker(name, "Puede ser usado en salas y auditorios", "Falabella") is None

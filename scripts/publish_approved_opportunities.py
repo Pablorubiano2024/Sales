@@ -280,6 +280,11 @@ def main() -> None:
                     skipped += 1
                     continue
                 live = live_or_error
+                not_new = not_new_blocker(product.name, live.description, live.seller)
+                if not_new:
+                    print(f"SKIP  {label}: {not_new}")
+                    skipped += 1
+                    continue
 
                 # Real category prediction, safe-attribute check, real
                 # brand/model/spec mapping, and the real category-specific

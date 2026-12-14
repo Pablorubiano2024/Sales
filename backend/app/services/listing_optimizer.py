@@ -316,12 +316,35 @@ _NOT_NEW = re.compile(
 )
 
 
-def not_new_blocker(product_name: str) -> str | None:
+# A description is longer prose: "puede ser usado para..." is common there,
+# so only the unambiguous words count.
+_NOT_NEW_DESCRIPTION = re.compile(
+    r"exhibici[oó]n|reacondicionad[oa]|open\s?box|segunda mano|refurbish", re.IGNORECASE
+)
+
+# Falabella marketplace sellers whose items are display units even when
+# neither name nor description says so (checked 2026-12-14: every Epson
+# projector "Lo Economico Colombia" sells is old stock; the ones that say
+# anything say "Exhibición... preseleccionado para venta desde Miami").
+DISPLAY_UNIT_SELLERS = {"lo economico colombia"}
+
+
+def not_new_blocker(
+    product_name: str, description: str | None = None, seller: str | None = None
+) -> str | None:
     """Why this product must not be listed as new, or None. Reads our
-    product's full name: MercadoLibre shortens the item title
-    ("... Hdmi Exhibi Blanco")."""
+    product's full name (MercadoLibre shortens the item title: "... Hdmi
+    Exhibi Blanco") and, when the caller has the store's page, its
+    description and seller."""
     match = _NOT_NEW.search(product_name)
-    return f"no es nuevo ('{match.group(0)}' en el nombre)" if match else None
+    if match:
+        return f"no es nuevo ('{match.group(0)}' en el nombre)"
+    match = _NOT_NEW_DESCRIPTION.search(description or "")
+    if match:
+        return f"no es nuevo ('{match.group(0)}' en la descripción de la tienda)"
+    if seller and seller.strip().lower() in DISPLAY_UNIT_SELLERS:
+        return f"no es nuevo (el vendedor {seller} vende unidades de exhibición)"
+    return None
 
 
 def reactivation_blocker(item: dict, keys: set[str], live_keys: set[str]) -> str | None:

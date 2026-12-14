@@ -357,3 +357,15 @@ def test_full_size_asks_falabella_for_a_1200px_image() -> None:
         == "https://media.falabella.com/falabellaCO/158658504_01/w=1200,h=1200,fit=pad"
     )
     assert _full_size("https://example.com/a.jpg") == "https://example.com/a.jpg"
+
+
+def test_description_is_plain_text_even_when_escaped_twice() -> None:
+    from backend.app.integrations.falabella_source import _plain_text
+
+    assert (
+        _plain_text(
+            "&lt;p&gt;&lt;b&gt;PRODUCTO NUEVO&amp;nbsp;- Exhibicion&lt;/b&gt;", "<p>Otro</p>"
+        )
+        == "PRODUCTO NUEVO - Exhibicion Otro"
+    )
+    assert _plain_text(None, "") is None

@@ -63,6 +63,11 @@ class SourceProductInfo:
     # The product's real barcode (EAN/UPC) when the source reports one
     # (VTEX stores: items[].ean) — fills a required GTIN with real data.
     gtin: str | None = None
+    # The store's own product description as plain text, and the
+    # marketplace seller behind the offer (Falabella sells third parties'
+    # items): both can say what the name doesn't, e.g. a display unit.
+    description: str | None = None
+    seller: str | None = None
 
 
 class SourceAdapter(ABC):
