@@ -35,6 +35,7 @@ from backend.app.core.logging import get_logger
 from backend.app.core.time import utcnow
 from backend.app.models.opportunity import Opportunity
 from backend.app.models.order import (
+    CancelAlert,
     CustomerShippingStatus,
     DispatchAlert,
     Order,
@@ -126,6 +127,7 @@ class AlertRun:
     waiting: int = 0
     dispatch_sent: int = 0
     dispatch_acknowledged: int = 0
+    cancel_sent: int = 0
 
 
 def _source_url(db: Session, order: Order) -> str | None:
@@ -218,12 +220,42 @@ def dispatch_text(db: Session, order: Order, deadline: str | None, reminder: int
     return "\n".join(lines)
 
 
+def _was_bought(db: Session, order: Order) -> bool:
+    """Its "compra" alert got a ✅ (or the sale was marked bought)."""
+    alert = db.query(SaleAlert).filter_by(order_id=order.id).first()
+    return alert is not None and alert.acknowledged_at is not None
+
+
+def cancel_text(db: Session, order: Order, deadline: str | None, reminder: int) -> str:
+    """The "venta cancelada" alert."""
+    lines = [
+        "❌ *Venta cancelada*"
+        if reminder == 0
+        else f"🔔 *Recordatorio {reminder}: venta cancelada con producto comprado*",
+        f"*{order.product.name}*",
+    ]
+    if order.marketplace_order_id:
+        lines.append(f"Venta: {ORDER_URL.format(order_id=order.marketplace_order_id)}")
+    if _was_bought(db, order):
+        lines.append(
+            "Ya lo habías comprado: devuélvelo a la tienda sin abrir la caja. Si lo compraste "
+            "en línea tienes derecho de retracto: 5 días hábiles desde que lo recibiste."
+        )
+        source_url = _source_url(db, order)
+        if source_url:
+            lines.append(f"Comprado en: {source_url}")
+        lines.append("Cuando lo hayas devuelto: reacciona con ✅ a este mensaje.")
+    else:
+        lines.append("No lo habías marcado como comprado: no lo compres.")
+    return "\n".join(lines)
+
+
 def _run_alert(
     db: Session,
     slack: SlackClient,
     channel: str,
     order: Order,
-    alert: SaleAlert | DispatchAlert,
+    alert: SaleAlert | DispatchAlert | CancelAlert,
     text: Callable[[Session, Order, str | None, int], str],
     deadline_for: Callable[[str], str | None],
     now: datetime,
@@ -322,4 +354,27 @@ def run_sale_alerts(
             result.dispatch_sent += 1
         elif outcome == "acknowledged":
             result.dispatch_acknowledged += 1
+
+    # Only sales that got a "compra" alert: never a cancellation from
+    # before these alerts existed.
+    cancelled = (
+        db.query(Order)
+        .join(SaleAlert, SaleAlert.order_id == Order.id)
+        .filter(Order.status == OrderStatus.CANCELLED)
+        .all()
+    )
+    for order in cancelled:
+        cancel = db.query(CancelAlert).filter_by(order_id=order.id).first()
+        if cancel is None:
+            cancel = CancelAlert(order_id=order.id)
+            db.add(cancel)
+        bought = _was_bought(db, order)
+        outcome = _run_alert(
+            db, slack, channel, order, cancel, cancel_text, lambda _order_id: None, now
+        )
+        if outcome == "sent":
+            result.cancel_sent += 1
+            if not bought:  # nothing to undo: once is enough
+                cancel.acknowledged_at = now
+                db.commit()
     return result

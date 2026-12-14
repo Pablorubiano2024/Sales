@@ -116,6 +116,23 @@ class DispatchAlert(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
+class CancelAlert(Base):
+    """Slack alert for a sale MercadoLibre cancelled (sale_alerts.py): a
+    buyer can cancel while the sale is still being prepared, possibly after
+    we bought the product. Sent once when it wasn't bought yet; re-sent
+    until acknowledged ✅ when it was, since the product must go back to the
+    store. Its own table, like SaleAlert, so create_all adds it."""
+
+    __tablename__ = "cancel_alerts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    order_id: Mapped[str] = mapped_column(ForeignKey("orders.id"), unique=True, index=True)
+    message_ts: Mapped[str] = mapped_column(Text, default="[]")
+    last_sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
 class QuestionAlert(Base):
     """Slack alert for one unanswered buyer question (question_alerts.py),
     re-sent while MercadoLibre still lists it as UNANSWERED."""

@@ -45,7 +45,8 @@ def main() -> None:
                 print(
                     f"Alertas enviadas: {run.sent}  Confirmadas ✅: {run.acknowledged}  "
                     f"Esperando: {run.waiting}  Alertas de despacho: {run.dispatch_sent}  "
-                    f"Despachos confirmados: {run.dispatch_acknowledged}"
+                    f"Despachos confirmados: {run.dispatch_acknowledged}  "
+                    f"Cancelaciones avisadas: {run.cancel_sent}"
                 )
                 unanswered = ml.get_unanswered_questions()
                 if unanswered is None:

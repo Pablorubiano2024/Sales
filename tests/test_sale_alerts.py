@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from backend.app.core.time import utcnow
 from backend.app.models.marketplace import Marketplace
 from backend.app.models.opportunity import Opportunity
-from backend.app.models.order import CustomerShippingStatus, Order, SaleAlert
+from backend.app.models.order import CustomerShippingStatus, Order, OrderStatus, SaleAlert
 from backend.app.models.product import Product
 from backend.app.models.source import Source, SourceType
 from backend.app.services.sale_alerts import SlackClient, alert_text, run_sale_alerts
@@ -231,3 +231,43 @@ def test_alert_says_how_many_units_to_buy(db_session: Session) -> None:
     assert "unidades" not in alert_text(db_session, order, None, reminder=0)
     order.quantity = 2
     assert "2 unidades: compra 2" in alert_text(db_session, order, None, reminder=0)
+
+
+def test_cancelled_sale_not_bought_is_reported_once(db_session: Session) -> None:
+    order = _order(db_session)
+    fake = _FakeSlack()
+    slack = SlackClient("xoxb-test", transport=httpx.MockTransport(fake.handler))
+    t0 = datetime(2026, 12, 14, 12, 0)
+    run_sale_alerts(db_session, slack, "C1", now=t0)  # "compra" alert, no ✅
+
+    order.status = OrderStatus.CANCELLED
+    db_session.commit()
+    run = run_sale_alerts(db_session, slack, "C1", now=t0 + timedelta(minutes=15))
+    assert run.cancel_sent == 1
+    assert "Venta cancelada" in fake.posts[-1] and "no lo compres" in fake.posts[-1]
+
+    later_run = run_sale_alerts(db_session, slack, "C1", now=t0 + timedelta(hours=5))
+    assert later_run.cancel_sent == 0
+    assert run.sent == 0  # no more "compra" reminders for it
+
+
+def test_cancelled_sale_already_bought_repeats_until_returned(db_session: Session) -> None:
+    order = _order(db_session)
+    fake = _FakeSlack()
+    slack = SlackClient("xoxb-test", transport=httpx.MockTransport(fake.handler))
+    t0 = datetime(2026, 12, 14, 12, 0)
+    run_sale_alerts(db_session, slack, "C1", now=t0)
+    fake.acked.add("ts1")  # bought
+    run_sale_alerts(db_session, slack, "C1", now=t0 + timedelta(minutes=15))
+
+    order.status = OrderStatus.CANCELLED
+    db_session.commit()
+    assert run_sale_alerts(db_session, slack, "C1", now=t0 + timedelta(minutes=30)).cancel_sent == 1
+    assert "devuélvelo" in fake.posts[-1] and "retracto" in fake.posts[-1]
+    reminder = run_sale_alerts(db_session, slack, "C1", now=t0 + timedelta(hours=2))
+    assert reminder.cancel_sent == 1
+    assert "Recordatorio 1" in fake.posts[-1]
+
+    fake.acked.add(f"ts{len(fake.posts)}")  # returned
+    run_sale_alerts(db_session, slack, "C1", now=t0 + timedelta(hours=3))
+    assert run_sale_alerts(db_session, slack, "C1", now=t0 + timedelta(hours=5)).cancel_sent == 0
