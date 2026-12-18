@@ -38,8 +38,8 @@ MIN_PRICE_SHARE = Decimal("0.4")
 GENERIC_MODELS = {"generico", "generic", "na", "n/a", "otro", "otros"}
 # Size, power and capacity figures, not model codes.
 _UNIT_RE = re.compile(
-    r"^\d+(?:[.,]\d+)?(?:l|lt|lts|litros|w|v|hz|gb|tb|mah|cm|mm|kg|g|ml|oz|"
-    r"pulgadas|pulg|tazas|pies|p|k|mp|x)$"
+    r"^(?:\d+(?:[.,]\d+)?(?:l|lt|lts|litros|w|v|hz|gb|tb|mah|cm|mm|kg|g|ml|oz|lm|lms|"
+    r"pulgadas|pulg|tazas|pies|p|k|mp|x)|ip\d+|hdr\d+|3lcd|wifi\d+|usb\d+)$"
 )
 
 
@@ -52,39 +52,37 @@ def compact(text: str) -> str:
 def _is_model_code(token: str) -> bool:
     key = compact(token)
     return (
-        len(key) >= 4
+        len(token.split()) <= 2
+        and 4 <= len(key) <= 14
         and any(c.isdigit() for c in key)
         and any(c.isalpha() for c in key)
         and not _UNIT_RE.match(token.lower())
     )
 
 
-def _core(code: str) -> str:
-    """The code without a trailing suffix of 2+ letters (colour, region),
-    which MercadoLibre titles often leave out: "CM2046SLA" -> "CM2046",
-    "MS0936GIR" -> "MS0936". One letter is usually part of the model
-    ("WH-CH720N", "50S5K"). Kept whole when too little would remain."""
-    stripped = re.sub(r"(?<=\d)[A-Za-z]{2,}$", "", code).rstrip("-/")
-    return stripped if _is_model_code(stripped) else code
-
-
 def model_code(name: str, model: str | None) -> str | None:
-    """The model code as written, without its trailing suffix (`_core`):
-    the listing's MODEL when it is a real code, otherwise the longest
-    model-like word of the name. None when there is none, and the product
-    can't be checked."""
+    """The model code as written, searched in full (2026-12-18: "lg
+    ms0936" found fridges, "lg ms0936gir" LG microwaves): the listing's
+    MODEL when it is a real code, otherwise the longest model-like word of
+    the name. None when there is none, and the product can't be checked."""
     if model and compact(model) not in GENERIC_MODELS and _is_model_code(model):
-        return _core(model.strip())
+        return model.strip()
     words = [w.strip(".,;:()[]|/\"'") for w in re.split(r"[\s|/,]+", name)]
     codes = [w for w in words if _is_model_code(w)]
-    return _core(max(codes, key=lambda w: len(compact(w)))) if codes else None
+    return max(codes, key=lambda w: len(compact(w))) if codes else None
 
 
 def model_key(name: str, model: str | None) -> str | None:
     """What a search result's title must contain, once `compact`ed, to be
-    the same product."""
+    the same product: the code up to its last digit, so a missing colour
+    or region suffix still matches."""
     code = model_code(name, model)
-    return compact(code) if code else None
+    if not code:
+        return None
+    # Up to its last digit: "CM2046S-LA" must match a title saying "CM2046".
+    key = compact(code)
+    core = re.sub(r"[a-z]+$", "", key)
+    return core if len(core) >= 4 else key
 
 
 def search_query(brand: str | None, code: str, name: str) -> str:
@@ -116,8 +114,12 @@ def web_competitor_prices(
     db: Session, product_id: str, now: datetime | None = None
 ) -> list[Decimal] | None:
     """Competitor prices from the last check, in the shape the pricing
-    rules take: None = no recent check (unknown), [] = nobody else sells
-    this model, [price] = the cheapest other seller."""
+    rules take: None = no recent check (unknown), [] = no other seller's
+    title carried the model code, [price] = the cheapest that did.
+
+    [] is weak evidence: many sellers leave the model code out of their
+    titles (2026-12-18, LG MS0936GIR), so it never undoes a pause for a
+    cheaper competitor (see listing_optimizer)."""
     row = db.query(WebPriceCheck).filter_by(product_id=product_id).first()
     if row is None or (now or utcnow()) - row.checked_at > MAX_CHECK_AGE:
         return None

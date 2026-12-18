@@ -750,7 +750,8 @@ def optimize_listing(
             competitors = [benchmark]
     if competitors is None:
         # The owner's last search-page check (services/market_check.py).
-        competitors = web_competitor_prices(db, listing.product_id)
+        # Only a seller actually found counts: no match proves nothing.
+        competitors = web_competitor_prices(db, listing.product_id) or None
     if (
         is_paused
         and competitors is None

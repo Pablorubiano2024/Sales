@@ -24,10 +24,12 @@ from backend.app.services.market_check import (
 
 
 def test_model_key_prefers_a_real_model_attribute() -> None:
-    assert model_key("Audífonos Sony", "WH-CH720N") == "whch720n"
+    assert model_key("Audífonos Sony", "WH-CH720N") == "whch720"
     assert model_key("Cafetera BLACK+DECKER Térmica 12 tazas CM2046", "CM2046SLA") == "cm2046"
-    assert model_key("Tv Tcl 50 Pulgadas 127 Cm 50s5k Fhd Qled", "50S5K") == "50s5k"
-    assert model_code("Horno LG", "MS0936GIR") == "MS0936"
+    assert model_key("Tv Tcl 50 Pulgadas 127 Cm 50s5k Fhd Qled", "50S5K") == "50s5"
+    assert model_key("Cafetera Black+Decker", "CM2046S-LA") == "cm2046"
+    assert model_code("Horno LG", "MS0936GIR") == "MS0936GIR"
+    assert model_key("Horno LG", "MS0936GIR") == "ms0936"
 
 
 def test_model_key_falls_back_to_the_name_when_the_model_is_generic() -> None:
@@ -39,6 +41,14 @@ def test_model_key_falls_back_to_the_name_when_the_model_is_generic() -> None:
 def test_model_key_ignores_sizes_and_capacities() -> None:
     assert model_key("Licuadora 1.5 L 600W 12 tazas 55pulgadas", None) is None
     assert model_key("Báscula Corporal Digital Inteligente", "Genérico") is None
+    assert model_key("Mini Proyector Led 5000lm Android 11", None) is None
+    assert model_key("Camara Dahua 2MP Full Color IP67", None) is None
+
+
+def test_model_key_ignores_a_model_that_is_a_phrase() -> None:
+    name = "Audífonos bluetooth SONY WH1000XM6 Noise Cancelling"
+    assert model_key(name, "Audífonos SONY WH1000XM6/G Verde Oliva") == "wh1000xm6"
+    assert model_key("Freidora de Aire PT60 Dreame", "Dreame freidora de aire PT60") == "pt60"
 
 
 def test_search_query_and_compact() -> None:
