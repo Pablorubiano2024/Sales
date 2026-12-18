@@ -51,9 +51,9 @@ class Settings(BaseSettings):
     # Off since 2026-12-02 (owner: too costly); code rules cover the
     # common cases (listing_characteristics.derived_values).
     spec_mapper_enabled: bool = False
-    # Price and pause live listings against the search-page check
-    # (services/market_check.py). Off until its pauses are reviewed.
-    web_prices_in_optimizer: bool = False
+    # Lower live listings' prices toward the search-page check
+    # (services/market_check.py; listing_optimizer.web_price_decision).
+    web_prices_in_optimizer: bool = True
 
     # --- Dropi (supplier) ---
     # Not yet integrated for real — see backend/app/integrations/dropi.py.

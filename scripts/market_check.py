@@ -8,8 +8,12 @@ owner's own Chrome (see backend/app/services/market_check.py).
         check.js, the page script with the items filled in.
     python scripts/market_check.py import check.json results.txt
         results.txt: the page's window.__mc.out entries ("index:cheapest:
-        matches", any separators). Stores them in web_price_checks; the
-        publisher and the optimizer use them from their next run.
+        matches:second", any separators). Stores them in web_price_checks;
+        the publisher and the optimizer use them from their next run (the
+        optimizer only to lower prices). Then lists the PROPOSED PAUSES:
+        live listings that never sold where at least two sellers of the
+        same model are below our minimum profitable price. Nothing is
+        paused here; the owner decides.
 
 Read-only against MercadoLibre and the stores; import only writes
 web_price_checks.
@@ -26,8 +30,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from backend.app.core.config import get_settings  # noqa: E402
 from backend.app.core.database import SessionLocal, init_db  # noqa: E402
 from backend.app.core.time import utcnow  # noqa: E402
+from backend.app.integrations.mercadolibre import MercadoLibreAdapter  # noqa: E402
 from backend.app.models.listing_draft import ListingDraft  # noqa: E402
 from backend.app.models.marketplace import (  # noqa: E402
     ListingPause,
@@ -36,9 +42,14 @@ from backend.app.models.marketplace import (  # noqa: E402
     WebPriceCheck,
 )
 from backend.app.models.opportunity import Opportunity, OpportunityStatus  # noqa: E402
+from backend.app.models.order import Order  # noqa: E402
 from backend.app.models.product import Product  # noqa: E402
 from backend.app.models.source import SourceProduct  # noqa: E402
-from backend.app.services.listing_optimizer import is_origin_opportunity  # noqa: E402
+from backend.app.services.listing_optimizer import (  # noqa: E402
+    is_origin_opportunity,
+    listing_costs,
+    origin_source,
+)
 from backend.app.services.market_check import (  # noqa: E402
     MIN_PRICE_SHARE,
     model_code,
@@ -156,11 +167,12 @@ def export(path: Path, everything: bool) -> None:
 
 def import_results(path: Path, results: Path) -> None:
     items = json.loads(path.read_text())
-    entries = re.findall(r"(\d+):(\d+):(-?\d+)", results.read_text())
+    entries = re.findall(r"(\d+):(\d+):(-?\d+)(?::(\d+))?", results.read_text())
     db = SessionLocal()
     stored = unknown = beaten = 0
     try:
-        for index, cheapest, matches in entries:
+        seconds: dict[str, Decimal] = {}
+        for index, cheapest, matches, second in entries:
             item = items[int(index)]
             if int(matches) < 0:
                 unknown += 1
@@ -188,10 +200,49 @@ def import_results(path: Path, results: Path) -> None:
             )
             stored += 1
             beaten += int(matches) > 0
+            if second and int(second):
+                seconds[item["product_id"]] = Decimal(second)
         db.commit()
+        print(
+            f"{stored} guardados ({beaten} con otro vendedor del mismo modelo), {unknown} sin datos"
+        )
+        propose_pauses(db, seconds)
     finally:
         db.close()
-    print(f"{stored} guardados ({beaten} con otro vendedor del mismo modelo), {unknown} sin datos")
+
+
+def propose_pauses(db, seconds: dict[str, Decimal]) -> None:
+    """Live listings with no sale yet where the second-cheapest seller of
+    the same model is under our minimum profitable price: two sellers, so
+    one odd result can't pause a listing. Printed for the owner only."""
+    settings = get_settings()
+    sold = {pid for (pid,) in db.query(Order.product_id).distinct()}
+    with MercadoLibreAdapter(db) as ml:
+        if not ml.authenticate():
+            print("Sin cuenta de MercadoLibre: no se calculan pausas propuestas.")
+            return
+        print("\nPAUSAS PROPUESTAS (nada se pausa sin tu visto bueno):")
+        found = 0
+        for product_id, second in seconds.items():
+            if product_id in sold:
+                continue
+            for listing in db.query(MarketplaceProduct).filter_by(
+                product_id=product_id, status=ListingStatus.ACTIVE
+            ):
+                assert listing.external_id is not None
+                info = ml.get_listing(listing.external_id)
+                opportunity, _ = origin_source(db, listing)
+                if info is None or info.raw is None or opportunity is None:
+                    continue
+                floor = listing_costs(ml, info.raw, opportunity, settings).floor
+                if second < floor:
+                    found += 1
+                    print(
+                        f"  {listing.external_id}  {info.raw.get('title', '')[:45]}  "
+                        f"precio {Decimal(str(info.raw['price'])):,.0f}  mínimo {floor:,.0f}  "
+                        f"2.º vendedor {second:,.0f}"
+                    )
+        print(f"  {found} propuestas")
 
 
 def main() -> None:

@@ -7,7 +7,7 @@
 // our_item_ids: our own listings of the product, left out of the results.
 // It runs in the background, three searches at a time; read progress from
 // window.__mc.done and results from window.__mc.out, one
-// "index:cheapest:matches" entry per item. matches -1 = the page did
+// "index:cheapest:matches:second_cheapest" entry per item. matches -1 = the page did
 // not load (unknown, not "no competitors"): re-run just those, each item
 // with the export's index as a 6th element.
 (async (items) => {
@@ -93,8 +93,9 @@
           !(bad && !ours.includes(bad))
         );
       });
-      const cheapest = same.length ? Math.min(...same.map((c) => c.price)) : 0;
-      window.__mc.out.push(`${index}:${cheapest}:${same.length}`);
+      const prices = same.map((c) => c.price).sort((a, b) => a - b);
+      const cheapest = prices[0] || 0;
+      window.__mc.out.push(`${index}:${cheapest}:${same.length}:${prices[1] || 0}`);
       const best = same.find((c) => c.price === cheapest);
       window.__mc.rows.push([index, cheapest, best ? best.title.slice(0, 60) : '']);
     }

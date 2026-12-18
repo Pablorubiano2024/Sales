@@ -11,7 +11,12 @@ from sqlalchemy.orm import Session
 
 from backend.app.core.time import utcnow
 from backend.app.models.product import Product
-from backend.app.services.listing_optimizer import list_price_blocker, publish_priority
+from backend.app.services.listing_optimizer import (
+    PriceDecision,
+    list_price_blocker,
+    publish_priority,
+    web_price_decision,
+)
 from backend.app.services.market_check import (
     MAX_CHECK_AGE,
     compact,
@@ -92,3 +97,13 @@ def test_publish_priority_puts_the_selling_price_range_first() -> None:
     microwave = SimpleNamespace(buy_price=219_900, roi=0.6)
     ordered = sorted([tv, coffee, microwave], key=publish_priority)
     assert ordered == [microwave, coffee, tv]
+
+
+def test_web_prices_only_lower_the_price() -> None:
+    pause = PriceDecision("pause", None, "competidor más barato 210,900 < precio mínimo 290,900")
+    kept = web_price_decision(pause, D("357900"))
+    assert (kept.action, kept.price) == ("price", D("357900"))
+    raise_ = web_price_decision(PriceDecision("price", D("393300"), "x"), D("338900"))
+    assert raise_.price == D("338900")
+    lower = web_price_decision(PriceDecision("price", D("299900"), "x"), D("357900"))
+    assert lower.price == D("299900")

@@ -415,6 +415,71 @@ def publish_priority(opportunity: Opportunity) -> tuple[int, float]:
     return (0 if in_range else 1, -float(opportunity.roi or 0))
 
 
+@dataclass
+class ListingCosts:
+    buy: Decimal
+    other: Decimal
+    fee_for: Callable[[Decimal], Decimal]
+    ship_for: Callable[[Decimal], Decimal]
+    floor: Decimal
+
+
+def listing_costs(
+    ml: MercadoLibreAdapter, item: dict, opportunity: Opportunity, settings: Settings
+) -> ListingCosts:
+    """A live listing's real costs and its minimum profitable price: the
+    category's commission and MercadoLibre's free-shipping cost, both at
+    the price itself."""
+    access_token = ml._access_token  # noqa: SLF001
+    assert access_token is not None
+    buy = Decimal(opportunity.buy_price)
+    other = (
+        Decimal(opportunity.tax_cost or 0)
+        + Decimal(opportunity.payment_cost or 0)
+        + Decimal(opportunity.other_cost or 0)
+    )
+    listing_type = (
+        TARGET_LISTING_TYPE if item.get("listing_type_id") == "free" else item["listing_type_id"]
+    )
+    fallback_ship = Decimal(opportunity.shipping_cost or 0)
+
+    def fee_for(price: Decimal) -> Decimal:
+        pct = category_lookup.get_sale_commission_pct(
+            item["category_id"],
+            price,
+            client=ml._client,  # noqa: SLF001
+            access_token=access_token,
+            listing_type_id=listing_type,
+        )
+        return price * (pct if pct is not None else settings.marketplace_commission_pct)
+
+    def ship_for(price: Decimal) -> Decimal:
+        cost = ml.get_free_shipping_cost(item, price, listing_type)
+        return cost if cost is not None else fallback_ship
+
+    floor = minimum_profitable_price(
+        buy, other, fee_for, ship_for, settings.min_roi, settings.min_net_profit
+    )
+    return ListingCosts(buy, other, fee_for, ship_for, floor)
+
+
+def web_price_decision(decision: PriceDecision, current: Decimal) -> PriceDecision:
+    """What the optimizer may do with a search-page check (owner's choice,
+    2026-12-18): lower the price toward a cheaper seller, down to the
+    minimum profitable price, and nothing else. A pause is proposed to the
+    owner by scripts/market_check.py instead (the first check would have
+    paused 29 live listings, the twice-sold Electrolux microwave among
+    them), and the price is never raised (the coffee makers that sell
+    were the cheapest)."""
+    if decision.action == "pause":
+        return PriceDecision(
+            "price", current, f"{decision.reason} (chequeo web): pausa propuesta, sin cambios"
+        )
+    if decision.price is not None and decision.price > current:
+        return PriceDecision("price", current, "chequeo web: el precio no se sube")
+    return decision
+
+
 def stays_paused_without_competitors(
     db: Session, listing: MarketplaceProduct, item: dict, *, has_catalog: bool
 ) -> bool:
@@ -695,35 +760,13 @@ def optimize_listing(
         result.skipped = f"{'sigue pausado: ' if is_paused else ''}{blocker} — sin cambios"
         return result
 
-    access_token = ml._access_token  # noqa: SLF001
-    assert access_token is not None
-    buy = Decimal(opportunity.buy_price)
-    other = (
-        Decimal(opportunity.tax_cost or 0)
-        + Decimal(opportunity.payment_cost or 0)
-        + Decimal(opportunity.other_cost or 0)
-    )
-    listing_type = (
-        TARGET_LISTING_TYPE if item.get("listing_type_id") == "free" else item["listing_type_id"]
-    )
-    fallback_ship = Decimal(opportunity.shipping_cost or 0)
-
-    def fee_for(price: Decimal) -> Decimal:
-        pct = category_lookup.get_sale_commission_pct(
-            item["category_id"],
-            price,
-            client=ml._client,  # noqa: SLF001
-            access_token=access_token,
-            listing_type_id=listing_type,
-        )
-        return price * (pct if pct is not None else settings.marketplace_commission_pct)
-
-    def ship_for(price: Decimal) -> Decimal:
-        cost = ml.get_free_shipping_cost(item, price, listing_type)
-        return cost if cost is not None else fallback_ship
-
-    floor = minimum_profitable_price(
-        buy, other, fee_for, ship_for, settings.min_roi, settings.min_net_profit
+    costs = listing_costs(ml, item, opportunity, settings)
+    buy, other, fee_for, ship_for, floor = (
+        costs.buy,
+        costs.other,
+        costs.fee_for,
+        costs.ship_for,
+        costs.floor,
     )
 
     catalog_product_id = item.get("catalog_product_id")
@@ -748,13 +791,15 @@ def optimize_listing(
         benchmark = ml.get_price_benchmark(listing.external_id)
         if benchmark is not None:
             competitors = [benchmark]
+    from_web = False
     if competitors is None and settings.web_prices_in_optimizer:
         # The owner's last search-page check (services/market_check.py).
         # Only a seller actually found counts: no match proves nothing.
-        # Off by default (2026-12-18): the first check would have paused
-        # 29 live listings at once, the twice-sold Electrolux microwave
-        # among them, so its pauses are reviewed by hand first.
         competitors = web_competitor_prices(db, listing.product_id) or None
+        from_web = competitors is not None
+    if is_paused and from_web and needs_competitor_check(db, listing, item):
+        result.skipped = "sigue pausado: el chequeo web no reactiva pausas por competidor"
+        return result
     if (
         is_paused
         and competitors is None
@@ -764,6 +809,8 @@ def optimize_listing(
         return result
     current = Decimal(str(item["price"]))
     decision = decide_price(floor, current, competitors, launch_mode=launch_mode)
+    if from_web:
+        decision = web_price_decision(decision, current)
     can_opt_in = bool(catalog_product_id and same_product) and should_opt_in_catalog(
         item, launch_mode=launch_mode
     )
