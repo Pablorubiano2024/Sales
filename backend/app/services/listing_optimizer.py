@@ -748,9 +748,12 @@ def optimize_listing(
         benchmark = ml.get_price_benchmark(listing.external_id)
         if benchmark is not None:
             competitors = [benchmark]
-    if competitors is None:
+    if competitors is None and settings.web_prices_in_optimizer:
         # The owner's last search-page check (services/market_check.py).
         # Only a seller actually found counts: no match proves nothing.
+        # Off by default (2026-12-18): the first check would have paused
+        # 29 live listings at once, the twice-sold Electrolux microwave
+        # among them, so its pauses are reviewed by hand first.
         competitors = web_competitor_prices(db, listing.product_id) or None
     if (
         is_paused
