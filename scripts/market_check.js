@@ -5,7 +5,7 @@
 // Paste with the export's items in place of ITEMS:
 //   [[query, model_key, min_price, our_name, our_item_ids], ...]
 // our_item_ids: our own listings of the product, left out of the results.
-// It runs in the background, one search at a time; read progress from
+// It runs in the background, three searches at a time; read progress from
 // window.__mc.done and results from window.__mc.out, one
 // "index:cheapest:matches" entry per item. matches -1 = the page did
 // not load (unknown, not "no competitors"): re-run just those, each item
@@ -67,7 +67,10 @@
       document.body.appendChild(frame);
     });
 
-  for (let i = 0; i < items.length; i++) {
+  // A few searches at a time: one by one took ~17s each (2026-12-18).
+  const WORKERS = 3;
+  let next = 0;
+  const check = async (i) => {
     // A 6th element keeps the export's index when re-checking a subset.
     const [query, key, minPrice, ourName, ownIds = '', index = i] = items[i];
     const own = ownIds.split(' ').filter(Boolean).map(compact);
@@ -95,7 +98,13 @@
       const best = same.find((c) => c.price === cheapest);
       window.__mc.rows.push([index, cheapest, best ? best.title.slice(0, 60) : '']);
     }
-    window.__mc.done = i + 1;
-    await sleep(800);
-  }
+    window.__mc.done += 1;
+  };
+  const worker = async () => {
+    while (next < items.length) {
+      await check(next++);
+      await sleep(800);
+    }
+  };
+  await Promise.all(Array.from({ length: WORKERS }, worker));
 })(ITEMS);
