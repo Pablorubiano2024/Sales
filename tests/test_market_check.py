@@ -25,6 +25,7 @@ from backend.app.services.market_check import (
     record,
     search_query,
     web_competitor_prices,
+    web_pause_action,
 )
 
 
@@ -107,3 +108,30 @@ def test_web_prices_only_lower_the_price() -> None:
     assert raise_.price == D("338900")
     lower = web_price_decision(PriceDecision("price", D("299900"), "x"), D("357900"))
     assert lower.price == D("299900")
+
+
+def test_web_pause_rule() -> None:
+    def act(**kw):  # type: ignore[no-untyped-def]
+        base = dict(
+            live=True,
+            paused_by_web=False,
+            has_sales=False,
+            floor=D("290900"),
+            matches=3,
+            second=D("250000"),
+        )
+        return web_pause_action(**{**base, **kw})
+
+    assert act() == "pause"
+    # Proven sellers are never paused (Electrolux microwave, 2 sales).
+    assert act(has_sales=True) is None
+    # One cheap seller alone isn't enough.
+    assert act(second=None, matches=1) is None
+    assert act(second=D("300000")) is None
+    # Ours to undo once at most one seller is below the minimum...
+    assert act(live=False, paused_by_web=True, second=D("300000")) == "reactivate"
+    assert act(live=False, paused_by_web=True, second=None, matches=1) == "reactivate"
+    # ...but not on a check that found nobody, nor a pause made by hand.
+    assert act(live=False, paused_by_web=True, second=None, matches=0) is None
+    assert act(live=False, paused_by_web=False, second=D("300000")) is None
+    assert act(live=False, paused_by_web=True) is None

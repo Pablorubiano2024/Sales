@@ -10,13 +10,14 @@ owner's own Chrome (see backend/app/services/market_check.py).
         results.txt: the page's window.__mc.out entries ("index:cheapest:
         matches:second", any separators). Stores them in web_price_checks;
         the publisher and the optimizer use them from their next run (the
-        optimizer only to lower prices). Then lists the PROPOSED PAUSES:
-        live listings that never sold where at least two sellers of the
-        same model are below our minimum profitable price. Nothing is
-        paused here; the owner decides.
+        optimizer only to lower prices). Then applies the owner's pause
+        rule (services/market_check.web_pause_action): pauses live
+        listings that never sold where at least two sellers of the same
+        model are below our minimum profitable price, and reactivates the
+        ones it paused once that's no longer so. Lists both.
 
-Read-only against MercadoLibre and the stores; import only writes
-web_price_checks.
+export is read-only. import writes web_price_checks and pauses or
+reactivates listings on MercadoLibre by the rule above.
 """
 
 from __future__ import annotations
@@ -45,17 +46,21 @@ from backend.app.models.opportunity import Opportunity, OpportunityStatus  # noq
 from backend.app.models.order import Order  # noqa: E402
 from backend.app.models.product import Product  # noqa: E402
 from backend.app.models.source import SourceProduct  # noqa: E402
+from backend.app.services import listing_service  # noqa: E402
 from backend.app.services.listing_optimizer import (  # noqa: E402
+    buy_source_blocker,
     is_origin_opportunity,
     listing_costs,
     origin_source,
 )
 from backend.app.services.market_check import (  # noqa: E402
     MIN_PRICE_SHARE,
+    WEB_PAUSE_PREFIX,
     model_code,
     model_key,
     record,
     search_query,
+    web_pause_action,
 )
 
 REFRESH_AGE = timedelta(days=7)
@@ -171,7 +176,7 @@ def import_results(path: Path, results: Path) -> None:
     db = SessionLocal()
     stored = unknown = beaten = 0
     try:
-        seconds: dict[str, Decimal] = {}
+        checks: dict[str, tuple[int, Decimal | None]] = {}
         for index, cheapest, matches, second in entries:
             item = items[int(index)]
             if int(matches) < 0:
@@ -200,49 +205,78 @@ def import_results(path: Path, results: Path) -> None:
             )
             stored += 1
             beaten += int(matches) > 0
-            if second and int(second):
-                seconds[item["product_id"]] = Decimal(second)
+            checks[item["product_id"]] = (
+                int(matches),
+                Decimal(second) if second and int(second) else None,
+            )
         db.commit()
         print(
             f"{stored} guardados ({beaten} con otro vendedor del mismo modelo), {unknown} sin datos"
         )
-        propose_pauses(db, seconds)
+        apply_pauses(db, checks)
     finally:
         db.close()
 
 
-def propose_pauses(db, seconds: dict[str, Decimal]) -> None:
-    """Live listings with no sale yet where the second-cheapest seller of
-    the same model is under our minimum profitable price: two sellers, so
-    one odd result can't pause a listing. Printed for the owner only."""
+def apply_pauses(db, checks: dict[str, tuple[int, Decimal | None]]) -> None:
+    """services/market_check.web_pause_action on every checked product's
+    listings: pauses and reactivations happen here, then are listed."""
     settings = get_settings()
     sold = {pid for (pid,) in db.query(Order.product_id).distinct()}
+    paused, reactivated = [], []
     with MercadoLibreAdapter(db) as ml:
         if not ml.authenticate():
-            print("Sin cuenta de MercadoLibre: no se calculan pausas propuestas.")
+            print("Sin cuenta de MercadoLibre: no se revisan pausas.")
             return
-        print("\nPAUSAS PROPUESTAS (nada se pausa sin tu visto bueno):")
-        found = 0
-        for product_id, second in seconds.items():
-            if product_id in sold:
-                continue
-            for listing in db.query(MarketplaceProduct).filter_by(
-                product_id=product_id, status=ListingStatus.ACTIVE
+        for product_id, (matches, second) in checks.items():
+            for listing in db.query(MarketplaceProduct).filter(
+                MarketplaceProduct.product_id == product_id,
+                MarketplaceProduct.status.in_((ListingStatus.ACTIVE, ListingStatus.PAUSED)),
             ):
                 assert listing.external_id is not None
+                pause = db.query(ListingPause).filter_by(marketplace_product_id=listing.id).first()
+                paused_by_web = bool(pause and pause.reason.startswith(WEB_PAUSE_PREFIX))
+                live = listing.status == ListingStatus.ACTIVE
+                if not live and not paused_by_web:
+                    continue
                 info = ml.get_listing(listing.external_id)
-                opportunity, _ = origin_source(db, listing)
+                opportunity, source_product = origin_source(db, listing)
                 if info is None or info.raw is None or opportunity is None:
                     continue
-                floor = listing_costs(ml, info.raw, opportunity, settings).floor
-                if second < floor:
-                    found += 1
-                    print(
-                        f"  {listing.external_id}  {info.raw.get('title', '')[:45]}  "
-                        f"precio {Decimal(str(info.raw['price'])):,.0f}  mínimo {floor:,.0f}  "
-                        f"2.º vendedor {second:,.0f}"
+                item = info.raw
+                floor = listing_costs(ml, item, opportunity, settings).floor
+                action = web_pause_action(
+                    live=live,
+                    paused_by_web=paused_by_web,
+                    has_sales=product_id in sold or bool(item.get("sold_quantity")),
+                    floor=floor,
+                    matches=matches,
+                    second=second,
+                )
+                line = (
+                    f"  {listing.external_id}  {item.get('title', '')[:45]}  "
+                    f"precio {Decimal(str(item['price'])):,.0f}  mínimo {floor:,.0f}  "
+                    f"2.º vendedor {second or 0:,.0f}"
+                )
+                if action == "pause":
+                    listing_service.pause_listing(
+                        db,
+                        ml,
+                        listing,
+                        f"{WEB_PAUSE_PREFIX} 2 o más vendedores del mismo modelo bajo el "
+                        f"mínimo rentable {floor:,.0f} (2.º: {second:,.0f})",
+                        for_competitor=True,
                     )
-        print(f"  {found} propuestas")
+                    paused.append(line)
+                elif action == "reactivate" and not buy_source_blocker(
+                    opportunity, source_product, utcnow()
+                ):
+                    listing_service.activate_listing(db, ml, listing)
+                    reactivated.append(line)
+    print(f"\nPAUSADAS ({len(paused)}): nunca vendieron y 2+ vendedores bajo nuestro mínimo")
+    print("\n".join(paused))
+    print(f"\nREACTIVADAS ({len(reactivated)}): la competencia ya no está bajo el mínimo")
+    print("\n".join(reactivated))
 
 
 def main() -> None:

@@ -124,3 +124,31 @@ def web_competitor_prices(
     if row is None or (now or utcnow()) - row.checked_at > MAX_CHECK_AGE:
         return None
     return [Decimal(row.cheapest_price)] if row.cheapest_price is not None else []
+
+
+# Reason prefix of a pause made from a search-page check, so a later check
+# can undo exactly those and no hand-made pause.
+WEB_PAUSE_PREFIX = "chequeo web:"
+
+
+def web_pause_action(
+    *,
+    live: bool,
+    paused_by_web: bool,
+    has_sales: bool,
+    floor: Decimal,
+    matches: int,
+    second: Decimal | None,
+) -> str | None:
+    """The owner's rule (2026-12-18), applied without asking: pause a live
+    listing that never sold when at least two sellers of the same model
+    are under our minimum profitable price (`second`, the second
+    cheapest), and bring back one we paused that way once that is no
+    longer true. A check that found nobody proves nothing either way.
+    Returns "pause", "reactivate" or None."""
+    two_below = second is not None and second < floor
+    if live and not has_sales and two_below:
+        return "pause"
+    if not live and paused_by_web and matches > 0 and not two_below:
+        return "reactivate"
+    return None
