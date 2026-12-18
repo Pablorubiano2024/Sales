@@ -131,3 +131,21 @@ class CharacteristicsAttempt(Base):
     missing_key: Mapped[str] = mapped_column(String(2000))
     filled: Mapped[int] = mapped_column(Integer, default=0)
     attempted_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class WebPriceCheck(Base):
+    """The cheapest other seller of the same model on MercadoLibre's own
+    search page, last time we looked (scripts/market_check.py). Since
+    2026-11-23 the API no longer gives other sellers' prices, and its
+    search page refuses programs, so the check runs in the owner's own
+    Chrome. `cheapest_price` None = no other seller of that model found.
+    Publishing needs a recent one; the optimizer prices against it."""
+
+    __tablename__ = "web_price_checks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    product_id: Mapped[str] = mapped_column(ForeignKey("products.id"), unique=True, index=True)
+    query: Mapped[str] = mapped_column(String(200))
+    cheapest_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    matches: Mapped[int] = mapped_column(Integer, default=0)
+    checked_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

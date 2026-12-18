@@ -116,6 +116,7 @@ from backend.app.models.marketplace import (
 from backend.app.models.opportunity import Opportunity, OpportunityStatus
 from backend.app.models.source import Source, SourceProduct
 from backend.app.services import category_lookup, listing_characteristics, listing_service
+from backend.app.services.market_check import web_competitor_prices
 from backend.app.services.product_matcher import name_numbers, name_variants
 
 logger = get_logger(__name__)
@@ -378,6 +379,40 @@ def needs_competitor_check(db: Session, listing: MarketplaceProduct, item: dict)
         return False
     pause = db.query(ListingPause).filter_by(marketplace_product_id=listing.id).first()
     return pause is None or pause.for_competitor
+
+
+# Brands' own stores sell at list price; MercadoLibre sellers discount
+# the same items. 2026-12-18: 9 of the 11 listings beaten on price came
+# from Sony Store or a list-price item, some below what we pay. From
+# these stores only an item on sale is worth publishing.
+BRAND_STORES = frozenset(
+    {
+        "Sony Store Colombia",
+        "Electrolux Colombia",
+        "Haceb Colombia",
+        "Whirlpool Colombia",
+        "KitchenAid Colombia",
+        "Challenger Colombia",
+    }
+)
+# Every sale so far was bought for 50k-450k; items far above it got
+# visits but no sales (2026-12-18). Publishing tries this range first.
+SWEET_SPOT_BUY_PRICE = (Decimal("50000"), Decimal("700000"))
+
+
+def list_price_blocker(
+    source_name: str, price: Decimal, reference_price: Decimal | None
+) -> str | None:
+    if source_name in BRAND_STORES and (reference_price is None or reference_price <= price):
+        return "tienda de marca a precio de lista (sin descuento)"
+    return None
+
+
+def publish_priority(opportunity: Opportunity) -> tuple[int, float]:
+    """Sort key: buy price in SWEET_SPOT_BUY_PRICE first, then by ROI."""
+    low, high = SWEET_SPOT_BUY_PRICE
+    in_range = low <= Decimal(opportunity.buy_price) <= high
+    return (0 if in_range else 1, -float(opportunity.roi or 0))
 
 
 def stays_paused_without_competitors(
@@ -713,6 +748,9 @@ def optimize_listing(
         benchmark = ml.get_price_benchmark(listing.external_id)
         if benchmark is not None:
             competitors = [benchmark]
+    if competitors is None:
+        # The owner's last search-page check (services/market_check.py).
+        competitors = web_competitor_prices(db, listing.product_id)
     if (
         is_paused
         and competitors is None

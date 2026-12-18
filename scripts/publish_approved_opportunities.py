@@ -86,6 +86,7 @@ from backend.app.models.marketplace import (  # noqa: E402
 )
 from backend.app.models.opportunity import Opportunity, OpportunityStatus  # noqa: E402
 from backend.app.models.product import Product  # noqa: E402
+from backend.app.models.source import Source  # noqa: E402
 from backend.app.schemas.opportunity import OpportunityCreate  # noqa: E402
 from backend.app.services import category_lookup, listing_service  # noqa: E402
 from backend.app.services.arbitrage_engine import (  # noqa: E402
@@ -103,10 +104,13 @@ from backend.app.services.listing_optimizer import (  # noqa: E402
     find_market_prices,
     is_launch_mode,
     is_origin_opportunity,
+    list_price_blocker,
     minimum_profitable_price,
     not_new_blocker,
+    publish_priority,
     shipping_blocker,
 )
+from backend.app.services.market_check import web_competitor_prices  # noqa: E402
 from backend.app.services.opportunity_validator import (  # noqa: E402
     MIN_MARGIN,
     validate_opportunity,
@@ -190,6 +194,7 @@ def main() -> None:
             .order_by(Opportunity.roi.desc())
             .all()
         )
+        opportunities.sort(key=publish_priority)
         without_competitors = 0
         listed_barcodes: set[str] = {
             code
@@ -280,6 +285,14 @@ def main() -> None:
                     skipped += 1
                     continue
                 live = live_or_error
+                source = db.get(Source, opp.source_id)
+                list_price = list_price_blocker(
+                    source.name if source else "", live.price, live.reference_price
+                )
+                if list_price:
+                    print(f"SKIP  {label}: {list_price}")
+                    skipped += 1
+                    continue
                 not_new = not_new_blocker(product.name, live.description, live.seller)
                 if not_new:
                     print(f"SKIP  {label}: {not_new}")
@@ -341,6 +354,15 @@ def main() -> None:
                     attrs.get("model", ""),
                     finder=find_catalog,
                 )
+                if market_prices is None:
+                    market_prices = web_competitor_prices(db, product.id)
+                if market_prices is None:
+                    print(
+                        f"SKIP  {label}: sin chequeo reciente de precios en MercadoLibre "
+                        "(scripts/market_check.py)"
+                    )
+                    skipped += 1
+                    continue
                 decision = decide_publish_price(
                     floor,
                     market_prices,

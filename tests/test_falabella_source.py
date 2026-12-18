@@ -12,7 +12,7 @@ from decimal import Decimal
 
 import httpx
 
-from backend.app.integrations.falabella_source import FalabellaSourceAdapter
+from backend.app.integrations.falabella_source import PROMO_FILTERS, FalabellaSourceAdapter
 
 SEARCH_RESULT = {
     "productId": "73568541",
@@ -369,3 +369,16 @@ def test_description_is_plain_text_even_when_escaped_twice() -> None:
         == "PRODUCTO NUEVO - Exhibicion Otro"
     )
     assert _plain_text(None, "") is None
+
+
+def test_search_products_sends_promo_filters() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.params["Ntt"] == "microondas"
+        assert request.url.params["f.range.derived.variant.discount"] == "30% dcto y más"
+        assert request.url.params["f.derived.variant.sellerId"] == "FALABELLA"
+        return httpx.Response(200, text=_html_with_next_data({"results": [SEARCH_RESULT]}))
+
+    adapter = FalabellaSourceAdapter(
+        transport=httpx.MockTransport(handler), search_filters=PROMO_FILTERS
+    )
+    assert len(adapter.search_products("microondas")) == 1

@@ -11,6 +11,7 @@ from backend.app.models.marketplace import (
     ListingStatus,
     Marketplace,
     MarketplaceProduct,
+    WebPriceCheck,
 )
 from backend.app.models.marketplace_credential import MarketplaceCredential
 from backend.app.models.opportunity import Opportunity, OpportunityStatus
@@ -36,6 +37,7 @@ __all__ = [
     "ListingCatalogMatch",
     "CharacteristicsAttempt",
     "ListingPause",
+    "WebPriceCheck",
     "MarketplaceCredential",
     "ListingStatus",
     "PriceHistory",

@@ -1,0 +1,84 @@
+"""Search-page price checks (services/market_check.py) and the publishing
+rules added with them on 2026-12-18."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from decimal import Decimal as D
+from types import SimpleNamespace
+
+from sqlalchemy.orm import Session
+
+from backend.app.core.time import utcnow
+from backend.app.models.product import Product
+from backend.app.services.listing_optimizer import list_price_blocker, publish_priority
+from backend.app.services.market_check import (
+    MAX_CHECK_AGE,
+    compact,
+    model_code,
+    model_key,
+    record,
+    search_query,
+    web_competitor_prices,
+)
+
+
+def test_model_key_prefers_a_real_model_attribute() -> None:
+    assert model_key("Audífonos Sony", "WH-CH720N") == "whch720n"
+    assert model_key("Cafetera BLACK+DECKER Térmica 12 tazas CM2046", "CM2046SLA") == "cm2046"
+    assert model_key("Tv Tcl 50 Pulgadas 127 Cm 50s5k Fhd Qled", "50S5K") == "50s5k"
+    assert model_code("Horno LG", "MS0936GIR") == "MS0936"
+
+
+def test_model_key_falls_back_to_the_name_when_the_model_is_generic() -> None:
+    name = "Parlante Portátil Inalámbrico Ult Field 1 | Srs-ult10/l"
+    assert model_key(name, "Genérico") == "srsult10"
+    assert model_key("Cafetera Black+decker Cm618 1tz Negro", None) == "cm618"
+
+
+def test_model_key_ignores_sizes_and_capacities() -> None:
+    assert model_key("Licuadora 1.5 L 600W 12 tazas 55pulgadas", None) is None
+    assert model_key("Báscula Corporal Digital Inteligente", "Genérico") is None
+
+
+def test_search_query_and_compact() -> None:
+    assert search_query("SONY", "WH-CH720N", "x") == "sony wh-ch720n"
+    assert search_query(None, "cm618", "Cafetera Black+decker Cm618") == "cafetera cm618"
+    assert compact("Ñandú WH-CH720N") == "nanduwhch720n"
+
+
+def test_web_competitor_prices(db_session: Session) -> None:
+    product = Product(sku="WEB-1", name="Audífonos Sony WH-CH720N")
+    other = Product(sku="WEB-2", name="Parlante")
+    db_session.add_all([product, other])
+    db_session.commit()
+
+    assert web_competitor_prices(db_session, product.id) is None
+    record(db_session, product.id, "sony whch720n", D("289900"), 3)
+    record(db_session, other.id, "lg x", D("100000"), 0)
+    db_session.commit()
+
+    assert web_competitor_prices(db_session, product.id) == [D("289900")]
+    # Nobody else sells it: no competitors, not unknown.
+    assert web_competitor_prices(db_session, other.id) == []
+    later = utcnow() + MAX_CHECK_AGE + timedelta(hours=1)
+    assert web_competitor_prices(db_session, product.id, now=later) is None
+
+    record(db_session, product.id, "sony whch720n", D("279900"), 4)
+    db_session.commit()
+    assert web_competitor_prices(db_session, product.id) == [D("279900")]
+
+
+def test_brand_stores_need_a_discount() -> None:
+    assert list_price_blocker("Sony Store Colombia", D("454455"), None)
+    assert list_price_blocker("Sony Store Colombia", D("454455"), D("454455"))
+    assert list_price_blocker("Sony Store Colombia", D("399900"), D("454455")) is None
+    assert list_price_blocker("Alkosto Colombia", D("219900"), None) is None
+
+
+def test_publish_priority_puts_the_selling_price_range_first() -> None:
+    tv = SimpleNamespace(buy_price=1_399_900, roi=0.9)
+    coffee = SimpleNamespace(buy_price=167_940, roi=0.4)
+    microwave = SimpleNamespace(buy_price=219_900, roi=0.6)
+    ordered = sorted([tv, coffee, microwave], key=publish_priority)
+    assert ordered == [microwave, coffee, tv]

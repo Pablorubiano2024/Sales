@@ -193,6 +193,17 @@ def _reference_price(prices: list[dict[str, Any]]) -> Decimal | None:
     return normal
 
 
+# Search facets for Falabella's own discounted stock (verified live
+# 2026-12-18 on "microondas": 7 results, all sold by Falabella at 33-46%
+# off). Most sales so far were store promotions, where the store price
+# drops below MercadoLibre's; "sold by FALABELLA" leaves out marketplace
+# sellers such as the display-unit seller.
+PROMO_FILTERS = {
+    "f.range.derived.variant.discount": "30% dcto y más",
+    "f.derived.variant.sellerId": "FALABELLA",
+}
+
+
 class FalabellaSourceAdapter(SourceAdapter):
     """Source adapter for the Falabella group's shared storefront platform.
     `base_url`/`path_prefix` default to falabella.com.co itself; subclasses
@@ -211,8 +222,11 @@ class FalabellaSourceAdapter(SourceAdapter):
         transport: httpx.BaseTransport | None = None,
         path_prefix: str = "falabella-co",
         cmr_card: bool | None = None,
+        search_filters: dict[str, str] | None = None,
     ) -> None:
         self._path_prefix = path_prefix
+        # Extra search facets sent with every query, e.g. PROMO_FILTERS.
+        self._search_filters = dict(search_filters or {})
         self._cmr_card = get_settings().falabella_cmr_card if cmr_card is None else cmr_card
         # Homecenter's /search redirects (301) to a real category page for
         # a recognized term (e.g. "taladro" -> /category/CATG32701/Taladros)
@@ -256,7 +270,9 @@ class FalabellaSourceAdapter(SourceAdapter):
 
     def search_products(self, query: str, limit: int = 20) -> list[SourceProductInfo]:
         try:
-            response = self._client.get(f"/{self._path_prefix}/search", params={"Ntt": query})
+            response = self._client.get(
+                f"/{self._path_prefix}/search", params={"Ntt": query, **self._search_filters}
+            )
             response.raise_for_status()
         except httpx.HTTPError as exc:
             logger.warning("%s search_products('%s') failed: %s", self.source_label, query, exc)

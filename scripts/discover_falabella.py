@@ -32,7 +32,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from backend.app.core.database import SessionLocal, init_db  # noqa: E402
 from backend.app.core.logging import get_logger  # noqa: E402
-from backend.app.integrations.falabella_source import FalabellaSourceAdapter  # noqa: E402
+from backend.app.integrations.falabella_source import (  # noqa: E402
+    PROMO_FILTERS,
+    FalabellaSourceAdapter,
+)
 from backend.app.jobs.discovery import run_discovery  # noqa: E402
 from backend.app.models.marketplace import Marketplace  # noqa: E402
 from backend.app.models.opportunity import Opportunity  # noqa: E402
@@ -64,6 +67,24 @@ QUERIES = [
     # Brand of both sales so far (RB-EB130 earbuds). Falabella also sells
     # its headphones and speaker, which no other query found (2026-11-23).
     "red bull racing",
+]
+
+# Searched again restricted to Falabella's own stock at 30%+ off
+# (PROMO_FILTERS): mid-priced kitchen and audio, what has sold so far
+# (coffee makers, microwaves, headphones; 2026-12-18).
+PROMO_QUERIES = [
+    "cafetera",
+    "microondas",
+    "audifonos",
+    "parlante",
+    "licuadora",
+    "freidora de aire",
+    "olla arrocera",
+    "batidora",
+    "sanduchera",
+    "aspiradora",
+    "smartwatch",
+    "plancha",
 ]
 
 # Estimated domestic courier cost (Servientrega/Coordinadora/Interrapidísimo
@@ -106,6 +127,16 @@ def main() -> None:
                 adapter,
                 marketplace.id,
                 QUERIES,
+                shipping_cost_cop=DOMESTIC_SHIPPING_COST_COP,
+                min_buy_price_cop=MIN_BUY_PRICE_COP,
+            )
+        with FalabellaSourceAdapter(search_filters=PROMO_FILTERS) as adapter:
+            opportunity_ids += run_discovery(
+                db,
+                source,
+                adapter,
+                marketplace.id,
+                PROMO_QUERIES,
                 shipping_cost_cop=DOMESTIC_SHIPPING_COST_COP,
                 min_buy_price_cop=MIN_BUY_PRICE_COP,
             )
