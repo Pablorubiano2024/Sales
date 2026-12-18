@@ -6,6 +6,7 @@ from __future__ import annotations
 from datetime import timedelta
 from decimal import Decimal as D
 from types import SimpleNamespace
+from typing import Any
 
 from sqlalchemy.orm import Session
 
@@ -96,7 +97,7 @@ def test_publish_priority_puts_the_selling_price_range_first() -> None:
     tv = SimpleNamespace(buy_price=1_399_900, roi=0.9)
     coffee = SimpleNamespace(buy_price=167_940, roi=0.4)
     microwave = SimpleNamespace(buy_price=219_900, roi=0.6)
-    ordered = sorted([tv, coffee, microwave], key=publish_priority)
+    ordered = sorted([tv, coffee, microwave], key=publish_priority)  # type: ignore[arg-type]
     assert ordered == [microwave, coffee, tv]
 
 
@@ -111,8 +112,8 @@ def test_web_prices_only_lower_the_price() -> None:
 
 
 def test_web_pause_rule() -> None:
-    def act(**kw):  # type: ignore[no-untyped-def]
-        base = dict(
+    def act(**kw: Any) -> str | None:
+        base: dict[str, Any] = dict(
             live=True,
             paused_by_web=False,
             has_sales=False,
