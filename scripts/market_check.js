@@ -3,11 +3,13 @@
 // backend/app/services/market_check.py for why it runs there.
 //
 // Paste with the export's items in place of ITEMS:
-//   [[query, model_key, min_price, our_name], ...]
+//   [[query, model_key, min_price, our_name, our_item_ids], ...]
+// our_item_ids: our own listings of the product, left out of the results.
 // It runs in the background, one search at a time; read progress from
 // window.__mc.done and results from window.__mc.out, one
 // "index:cheapest:matches" entry per item. matches -1 = the page did
-// not load (unknown, not "no competitors").
+// not load (unknown, not "no competitors"): re-run just those, each item
+// with the export's index as a 6th element.
 (async (items) => {
   const ACCESSORY =
     /\b(funda|estuche|case|protector|repuesto|almohadillas?|control remoto|soporte|cable|compatible|correa|pelicula|vidrio|adhesivo|skin|filtro|bolsa|tapa|mueble)\b/i;
@@ -32,16 +34,20 @@
         frame.remove();
         resolve(cards);
       };
-      frame.onload = () =>
-        setTimeout(() => {
+      // Results render a while after load: poll up to 8s (a fixed 1.5s
+      // wait missed 18 of 47 pages on 2026-12-18).
+      frame.onload = async () => {
+        for (let waited = 0; waited <= 8000; waited += 500) {
+          await sleep(500);
           try {
             const doc = frame.contentDocument;
             const cards = [...doc.querySelectorAll('.poly-card')];
             const empty = /no hay publicaciones que coincidan/i.test(doc.body.innerText);
-            if (!cards.length && !empty) return finish(null);
-            finish(
+            if (!cards.length && !empty) continue;
+            return finish(
               cards.map((c) => ({
                 title: (c.querySelector('.poly-component__title') || c).innerText.split('\n')[0],
+                link: compact((c.querySelector('a') || { href: '' }).href),
                 text: c.innerText,
                 price: Number(
                   (
@@ -53,21 +59,25 @@
               })),
             );
           } catch (e) {
-            finish(null);
+            return finish(null);
           }
-        }, 1500);
+        }
+        finish(null);
+      };
       document.body.appendChild(frame);
     });
 
   for (let i = 0; i < items.length; i++) {
-    const [query, key, minPrice, ourName] = items[i];
+    // A 6th element keeps the export's index when re-checking a subset.
+    const [query, key, minPrice, ourName, ownIds = '', index = i] = items[i];
+    const own = ownIds.split(' ').filter(Boolean).map(compact);
     let cards = await load(query);
     if (cards === null) {
       await sleep(4000);
       cards = await load(query);
     }
     if (cards === null) {
-      window.__mc.out.push(`${i}:0:-1`);
+      window.__mc.out.push(`${index}:0:-1`);
     } else {
       const ours = plain(ourName || '');
       const same = cards.filter((c) => {
@@ -76,13 +86,14 @@
           c.price >= minPrice &&
           compact(c.title).includes(key) &&
           !NOT_COMPARABLE.test(c.text) &&
+          !own.some((id) => c.link.includes(id)) &&
           !(bad && !ours.includes(bad))
         );
       });
       const cheapest = same.length ? Math.min(...same.map((c) => c.price)) : 0;
-      window.__mc.out.push(`${i}:${cheapest}:${same.length}`);
+      window.__mc.out.push(`${index}:${cheapest}:${same.length}`);
       const best = same.find((c) => c.price === cheapest);
-      window.__mc.rows.push([i, cheapest, best ? best.title.slice(0, 60) : '']);
+      window.__mc.rows.push([index, cheapest, best ? best.title.slice(0, 60) : '']);
     }
     window.__mc.done = i + 1;
     await sleep(800);

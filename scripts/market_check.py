@@ -124,9 +124,17 @@ def export(path: Path, everything: bool) -> None:
             if code is None or key is None or buy is None:
                 unchecked += 1
                 continue
+            own = [
+                external_id
+                for (external_id,) in db.query(MarketplaceProduct.external_id).filter(
+                    MarketplaceProduct.product_id == product_id,
+                    MarketplaceProduct.external_id.isnot(None),
+                )
+            ]
             items.append(
                 {
                     "product_id": product_id,
+                    "own_ids": " ".join(own),
                     "name": product.name,
                     "query": search_query(attrs.get("brand") or product.brand, code, product.name),
                     "key": key,
@@ -135,7 +143,7 @@ def export(path: Path, everything: bool) -> None:
             )
         path.write_text(json.dumps(items, ensure_ascii=False, indent=1))
         payload = json.dumps(
-            [[i["query"], i["key"], i["min_price"], i["name"]] for i in items],
+            [[i["query"], i["key"], i["min_price"], i["name"], i["own_ids"]] for i in items],
             ensure_ascii=False,
         )
         page = PAGE_SCRIPT.read_text().replace("})(ITEMS);", f"}})({payload});")
