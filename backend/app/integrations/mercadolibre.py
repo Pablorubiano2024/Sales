@@ -51,8 +51,11 @@ EXPIRY_SAFETY_MARGIN = timedelta(minutes=5)
 # Every item's "tiempo de disponibilidad" (sale term MANUFACTURING_TIME).
 # Without it MercadoLibre assumes stock on hand and wants it dispatched
 # the next day — impossible when the source store delivers to us first
-# (first sale, 2026-10-22). The user chose 3 days.
-HANDLING_TIME = "3 días"
+# (first sale, 2026-10-22). The user chose 3 days, then 4 on 2026-12-18:
+# Alkosto/Ktronix deliver to us about a day later than expected, and 3 of
+# the 7 sales bought there missed MercadoLibre's dispatch deadline
+# ("delayed": Kalley diadema 12-01, both microwaves of 12-12).
+HANDLING_TIME = "4 días"
 # Units offered per listing. Was 1 (we buy each sale from the store); 2
 # since 2026-12-02, owner's decision: MercadoLibre's quality score asks
 # every listing for "2 o más unidades disponibles". Two sales at once
