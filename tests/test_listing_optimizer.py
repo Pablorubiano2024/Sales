@@ -34,6 +34,7 @@ from backend.app.services.listing_optimizer import (
     round_price_up,
     shipping_blocker,
     should_opt_in_catalog,
+    stays_paused_without_competitors,
 )
 
 D = Decimal
@@ -405,6 +406,15 @@ def test_reactivation_without_competitor_prices_depends_on_why_we_paused(
     assert needs_competitor_check(db_session, unknown, paused_by_us)
     assert not needs_competitor_check(db_session, sold_out, {"sub_status": ["out_of_stock"]})
     ml.update_listing.assert_called_with("MCO2", status="paused")
+
+    # No catalog product: only a pause for a cheaper competitor holds.
+    def holds(record: MarketplaceProduct, item: dict) -> bool:
+        return stays_paused_without_competitors(db_session, record, item, has_catalog=False)
+
+    assert holds(by_competitor, paused_by_us)
+    assert not holds(by_source, paused_by_us)
+    assert not holds(unknown, paused_by_us)
+    assert stays_paused_without_competitors(db_session, unknown, paused_by_us, has_catalog=True)
 
 
 def test_items_without_mercado_envios_are_never_sold() -> None:

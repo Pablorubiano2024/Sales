@@ -380,6 +380,24 @@ def needs_competitor_check(db: Session, listing: MarketplaceProduct, item: dict)
     return pause is None or pause.for_competitor
 
 
+def stays_paused_without_competitors(
+    db: Session, listing: MarketplaceProduct, item: dict, *, has_catalog: bool
+) -> bool:
+    """A paused listing whose competitor prices are unknown stays paused
+    when it needs them (`needs_competitor_check`). Without a known catalog
+    product only a pause recorded for a cheaper competitor counts: on
+    2026-12-18 the stock check reactivated 6 of 11 listings paused by hand
+    for cheaper sellers within the hour, because the rule required a
+    catalog product; the older pauses with no recorded reason keep
+    their former behaviour."""
+    if not has_catalog:
+        if item.get("sub_status") == ["out_of_stock"]:
+            return False
+        pause = db.query(ListingPause).filter_by(marketplace_product_id=listing.id).first()
+        return pause is not None and pause.for_competitor
+    return needs_competitor_check(db, listing, item)
+
+
 def completed_sales(ml: MercadoLibreAdapter) -> int | None:
     """Real completed-sales count from the account's own seller
     reputation (GET /users/me). None if MercadoLibre doesn't return it."""
@@ -697,9 +715,8 @@ def optimize_listing(
             competitors = [benchmark]
     if (
         is_paused
-        and known_catalogs
         and competitors is None
-        and needs_competitor_check(db, listing, item)
+        and stays_paused_without_competitors(db, listing, item, has_catalog=bool(known_catalogs))
     ):
         result.skipped = "sigue pausado: no se pudo consultar la competencia"
         return result
