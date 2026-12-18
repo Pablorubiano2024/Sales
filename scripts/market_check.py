@@ -165,6 +165,20 @@ def import_results(path: Path, results: Path) -> None:
             if int(matches) < 0:
                 unknown += 1
                 continue
+            # A catalog result links to the catalog page, not to our item, so
+            # our own offer can come back as "the cheapest" (Bravia Bar 9 at
+            # our 3,989,900, 2026-12-18). Pricing just under it would
+            # undercut ourselves every run: keep no result instead.
+            own_prices = {
+                Decimal(price)
+                for (price,) in db.query(MarketplaceProduct.selling_price).filter(
+                    MarketplaceProduct.product_id == item["product_id"],
+                    MarketplaceProduct.selling_price.isnot(None),
+                )
+            }
+            if int(matches) and Decimal(cheapest) in own_prices:
+                unknown += 1
+                continue
             record(
                 db,
                 item["product_id"],
