@@ -5,14 +5,14 @@ name: Slack notify
 # Code on the user's Mac) trigger this to report:
 #   gh workflow run slack-notify.yml -R Pablorubiano2024/Sales -f text="..."
 
-# Also every Friday: the weekly competitor-price check runs in the owner's
-# Chrome with Claude (scripts/market_check.py), only Fridays after 5 pm
-# Bogotá, after the owner's weekly Claude credits renew (owner's rule,
-# 2026-12-18). Scheduled ~4.5h early: this repo's scheduled runs fire
+# Also every Thursday: the weekly competitor-price check runs in the owner's
+# Chrome with Claude (scripts/market_check.py), only Thursdays after 5 pm
+# Bogotá, before the owner's weekly Claude credits renew Friday 2 am (owner's rule,
+# 2026-12-19). Scheduled ~4.5h early: this repo's scheduled runs fire
 # about that late (see discover-opportunities.yml), aiming at ~5:10 pm.
 on:
   schedule:
-    - cron: "40 17 * * 5"
+    - cron: "40 17 * * 4"
   workflow_dispatch:
     inputs:
       text:
@@ -28,7 +28,7 @@ jobs:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
           SLACK_SALES_CHANNEL: ${{ secrets.SLACK_SALES_CHANNEL }}
           TEXT: >-
-            ${{ inputs.text || 'Viernes de revisión de precios: abre Claude Code en el proyecto Sales y pide "corre la revisión semanal de precios" (Chrome, ~20 min). La publicación necesita una revisión de menos de 10 días.' }}
+            ${{ inputs.text || 'Jueves de revisión de precios (después de las 5 pm): abre Claude Code en el proyecto Sales y pide "corre la revisión semanal de precios" (Chrome, ~1 h). La publicación necesita una revisión de menos de 10 días.' }}
         run: |
           jq -n --arg c "$SLACK_SALES_CHANNEL" --arg t "$TEXT" '{channel: $c, text: $t}' |
             curl -sS -X POST https://slack.com/api/chat.postMessage \
