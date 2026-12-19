@@ -224,7 +224,7 @@ def apply_pauses(db, checks: dict[str, tuple[int, Decimal | None, Decimal | None
     """services/market_check.web_pause_action on every checked product's
     listings: pauses and reactivations happen here, then are listed. A
     live listing left as is gets web_raise_price when far under every
-    other seller."""
+    other seller, unless its product already sold."""
     settings = get_settings()
     sold = {pid for (pid,) in db.query(Order.product_id).distinct()}
     paused, reactivated, raised = [], [], []
@@ -249,10 +249,11 @@ def apply_pauses(db, checks: dict[str, tuple[int, Decimal | None, Decimal | None
                     continue
                 item = info.raw
                 floor = listing_costs(ml, item, opportunity, settings).floor
+                has_sales = product_id in sold or bool(item.get("sold_quantity"))
                 action = web_pause_action(
                     live=live,
                     paused_by_web=paused_by_web,
-                    has_sales=product_id in sold or bool(item.get("sold_quantity")),
+                    has_sales=has_sales,
                     floor=floor,
                     matches=matches,
                     second=second,
@@ -272,9 +273,12 @@ def apply_pauses(db, checks: dict[str, tuple[int, Decimal | None, Decimal | None
                         for_competitor=True,
                     )
                     paused.append(line)
+                # A product that sold keeps its price: the CM2046 coffee
+                # maker stopped selling when it went up (owner, 2026-12-19).
                 elif (
                     action is None
                     and live
+                    and not has_sales
                     and (new_price := web_raise_price(Decimal(str(item["price"])), cheapest))
                 ):
                     listing_service.update_listing_price(db, ml, listing, new_price)
