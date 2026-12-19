@@ -152,3 +152,25 @@ def web_pause_action(
     if not live and paused_by_web and matches > 0 and not two_below:
         return "reactivate"
     return None
+
+
+# Raise a price that's well under every other seller (owner's choice,
+# 2026-12-19): at most this much at a time, and only from this far under.
+RAISE_GAP = Decimal("0.15")
+MAX_RAISE = Decimal("0.10")
+
+
+def web_raise_price(current: Decimal, cheapest: Decimal | None) -> Decimal | None:
+    """New price for a live listing the cheapest other seller of the same
+    model charges RAISE_GAP or more above: up to MAX_RAISE more, still under that
+    seller (the CM2046 coffee maker, 3 sales, was 338,900 against 397,300
+    on 2026-12-18). Applied once per weekly check by scripts/market_check.py,
+    never by the optimizer, which runs every 15 minutes and would compound
+    it. None = leave the price."""
+    from backend.app.services.listing_optimizer import CATALOG_UNDERCUT, round_price_down
+
+    if cheapest is None or current * (1 + RAISE_GAP) > cheapest:
+        return None
+    under = round_price_down(cheapest * (1 - CATALOG_UNDERCUT))
+    new = min(round_price_down(current * (1 + MAX_RAISE)), under)
+    return new if new > current else None

@@ -61,6 +61,7 @@ from backend.app.services.market_check import (  # noqa: E402
     record,
     search_query,
     web_pause_action,
+    web_raise_price,
 )
 
 REFRESH_AGE = timedelta(days=7)
@@ -176,7 +177,7 @@ def import_results(path: Path, results: Path) -> None:
     db = SessionLocal()
     stored = unknown = beaten = 0
     try:
-        checks: dict[str, tuple[int, Decimal | None]] = {}
+        checks: dict[str, tuple[int, Decimal | None, Decimal | None]] = {}
         for index, cheapest, matches, second in entries:
             item = items[int(index)]
             if int(matches) < 0:
@@ -207,6 +208,7 @@ def import_results(path: Path, results: Path) -> None:
             beaten += int(matches) > 0
             checks[item["product_id"]] = (
                 int(matches),
+                Decimal(cheapest) if int(matches) else None,
                 Decimal(second) if second and int(second) else None,
             )
         db.commit()
@@ -218,17 +220,19 @@ def import_results(path: Path, results: Path) -> None:
         db.close()
 
 
-def apply_pauses(db, checks: dict[str, tuple[int, Decimal | None]]) -> None:
+def apply_pauses(db, checks: dict[str, tuple[int, Decimal | None, Decimal | None]]) -> None:
     """services/market_check.web_pause_action on every checked product's
-    listings: pauses and reactivations happen here, then are listed."""
+    listings: pauses and reactivations happen here, then are listed. A
+    live listing left as is gets web_raise_price when far under every
+    other seller."""
     settings = get_settings()
     sold = {pid for (pid,) in db.query(Order.product_id).distinct()}
-    paused, reactivated = [], []
+    paused, reactivated, raised = [], [], []
     with MercadoLibreAdapter(db) as ml:
         if not ml.authenticate():
             print("Sin cuenta de MercadoLibre: no se revisan pausas.")
             return
-        for product_id, (matches, second) in checks.items():
+        for product_id, (matches, cheapest, second) in checks.items():
             for listing in db.query(MarketplaceProduct).filter(
                 MarketplaceProduct.product_id == product_id,
                 MarketplaceProduct.status.in_((ListingStatus.ACTIVE, ListingStatus.PAUSED)),
@@ -268,6 +272,13 @@ def apply_pauses(db, checks: dict[str, tuple[int, Decimal | None]]) -> None:
                         for_competitor=True,
                     )
                     paused.append(line)
+                elif (
+                    action is None
+                    and live
+                    and (new_price := web_raise_price(Decimal(str(item["price"])), cheapest))
+                ):
+                    listing_service.update_listing_price(db, ml, listing, new_price)
+                    raised.append(f"{line}  -> {new_price:,.0f} (más barato: {cheapest:,.0f})")
                 elif action == "reactivate" and not buy_source_blocker(
                     opportunity, source_product, utcnow()
                 ):
@@ -277,6 +288,8 @@ def apply_pauses(db, checks: dict[str, tuple[int, Decimal | None]]) -> None:
     print("\n".join(paused))
     print(f"\nREACTIVADAS ({len(reactivated)}): la competencia ya no está bajo el mínimo")
     print("\n".join(reactivated))
+    print(f"\nSUBIDAS ({len(raised)}): más de 15% por debajo de todos, +10% como máximo")
+    print("\n".join(raised))
 
 
 def main() -> None:

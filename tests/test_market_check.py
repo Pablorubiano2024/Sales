@@ -27,6 +27,7 @@ from backend.app.services.market_check import (
     search_query,
     web_competitor_prices,
     web_pause_action,
+    web_raise_price,
 )
 
 
@@ -136,3 +137,14 @@ def test_web_pause_rule() -> None:
     assert act(live=False, paused_by_web=True, second=None, matches=0) is None
     assert act(live=False, paused_by_web=False, second=D("300000")) is None
     assert act(live=False, paused_by_web=True) is None
+
+
+def test_web_raise_price() -> None:
+    # CM2046 (3 sales): 338,900 against 397,300 -> +10%, still under them.
+    assert web_raise_price(D("338900"), D("397300")) == D("371900")
+    assert web_raise_price(D("181900"), D("249900")) == D("199900")
+    # Within 15% of them, or nobody found: leave it.
+    assert web_raise_price(D("310900"), D("347518")) is None
+    assert web_raise_price(D("310900"), None) is None
+    # Once raised it doesn't climb again on the same check.
+    assert web_raise_price(D("371900"), D("397300")) is None
