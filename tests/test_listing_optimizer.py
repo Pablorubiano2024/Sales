@@ -462,3 +462,11 @@ def test_display_units_are_caught_by_the_store_description_or_seller() -> None:
     # "caUSADOs" in a warranty text is not "usado".
     assert not_new_blocker(name, "No cubre daños causados por golpes", "Falabella") is None
     assert not_new_blocker(name, "Puede ser usado en salas y auditorios", "Falabella") is None
+
+
+def test_catalog_twin_needs_a_catalog_product_and_a_related_listing() -> None:
+    from backend.app.services.listing_optimizer import catalog_twin
+
+    assert catalog_twin({"catalog_product_id": "MCO1", "item_relations": [{"id": "MCO2"}]})
+    assert not catalog_twin({"catalog_product_id": "MCO1", "item_relations": []})
+    assert not catalog_twin({"item_relations": [{"id": "MCO2"}]})

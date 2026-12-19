@@ -480,6 +480,15 @@ def web_price_decision(decision: PriceDecision, current: Decimal) -> PriceDecisi
     return decision
 
 
+def catalog_twin(item: dict) -> bool:
+    """Our listing is related to our own catalog listing of the same
+    catalog product: MercadoLibre accepted that product as ours, so its
+    values are the item's even when titles differ too much for
+    catalog_matches (Sennheiser "RS 195-U" vs catalog "RS-195",
+    2026-12-19)."""
+    return bool(item.get("catalog_product_id") and item.get("item_relations"))
+
+
 def stays_paused_without_competitors(
     db: Session, listing: MarketplaceProduct, item: dict, *, has_catalog: bool
 ) -> bool:
@@ -887,7 +896,7 @@ def optimize_listing(
         characteristics = listing_characteristics.fill_main_characteristics(
             ml,
             item,
-            catalog_product if same_product else None,
+            catalog_product if same_product or catalog_twin(item) else None,
             source_facts,
             listing_characteristics.claude_mapper(db, ml, item)
             if settings.spec_mapper_enabled

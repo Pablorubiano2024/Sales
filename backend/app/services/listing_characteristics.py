@@ -79,7 +79,15 @@ def _main_ids(ml: MercadoLibreAdapter, domain_id: str) -> list[str]:
     return _specs_cache[domain_id]
 
 
+# Domains whose every product runs on the wall socket, whatever its
+# POWER_SUPPLY_TYPE says: 10 air fryers were missing VOLTAGE on 2026-12-19
+# with no supply type stated. Not ovens: built-in electric ones can be 220V.
+MAINS_DOMAINS = {"MCO-AIR_FRYERS"}
+
+
 def _plugs_in(item: dict[str, Any], values: list[dict[str, Any]]) -> bool:
+    if item.get("domain_id") in MAINS_DOMAINS:
+        return True
     supply = next(
         (
             a.get("value_name")
@@ -247,6 +255,7 @@ def fill_main_characteristics(
     if not missing and not needs_gtin:
         return []
     values = catalog_attributes(catalog_product, missing) if catalog_product else []
+    n_catalog = len(values)
     remaining = [a for a in missing if a not in {v["id"] for v in values}]
     facts = source() if source is not None and (remaining or needs_gtin) else None
     specs = facts.specifications if facts else ()
@@ -272,7 +281,13 @@ def fill_main_characteristics(
             remaining,
             client=ml._client,  # noqa: SLF001
         )
-    values = [v for v in values if v["id"] != "VOLTAGE" or _plugs_in(item, values)]
+    # The catalog product's own voltage is the product's, not a guess.
+    from_catalog = {v["id"] for v in values[:n_catalog]}
+    values = [
+        v
+        for v in values
+        if v["id"] != "VOLTAGE" or "VOLTAGE" in from_catalog or _plugs_in(item, values)
+    ]
     if "MANUFACTURER" in missing and "MANUFACTURER" not in {v["id"] for v in values}:
         brand = next(
             (a.get("value_name") for a in item.get("attributes") or [] if a["id"] == "BRAND"),

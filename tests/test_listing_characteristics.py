@@ -304,3 +304,37 @@ def test_missing_pictures_only_below_three_and_only_with_enough_store_photos() -
         lc.missing_pictures({"pictures": []}, lambda: lc.SourceFacts(image_urls=urls[:2])) is None
     )
     assert lc.missing_pictures({"pictures": []}, lambda: None) is None
+
+
+def _voltage_ml() -> MagicMock:
+    ml = MagicMock()
+    ml.get_technical_specs.return_value = {
+        "input": {
+            "groups": [
+                {"id": "MAIN", "components": [{"attributes": [{"id": "VOLTAGE", "tags": []}]}]}
+            ]
+        }
+    }
+    return ml
+
+
+def test_voltage_for_air_fryers_without_a_supply_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        lc.category_lookup,
+        "infer_from_listing",
+        lambda *a, **k: [{"id": "VOLTAGE", "value_name": "110V"}],
+    )
+    fryer = {**_item("Recco"), "domain_id": "MCO-AIR_FRYERS"}
+    assert lc.fill_main_characteristics(_voltage_ml(), fryer, None) == [
+        {"id": "VOLTAGE", "value_name": "110V"}
+    ]
+    # Anything else with no supply type stated still gets none.
+    assert lc.fill_main_characteristics(_voltage_ml(), _item("Recco"), None) == []
+
+
+def test_voltage_from_the_catalog_product_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(lc.category_lookup, "infer_from_listing", lambda *a, **k: [])
+    catalog = {"attributes": [{"id": "VOLTAGE", "value_name": "110V"}]}
+    assert lc.fill_main_characteristics(_voltage_ml(), _item("Ninja"), catalog) == [
+        {"id": "VOLTAGE", "value_name": "110V"}
+    ]
