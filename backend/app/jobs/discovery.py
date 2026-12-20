@@ -224,6 +224,7 @@ def run_discovery(
                         current_price=candidate.price,
                         currency=candidate.currency,
                         stock_available=candidate.stock_available,
+                        fast_delivery=candidate.fast_delivery,
                     )
                     db.add(source_product)
                     db.commit()
@@ -232,6 +233,7 @@ def run_discovery(
                 else:
                     source_product.current_price = candidate.price
                     source_product.stock_available = candidate.stock_available
+                    source_product.fast_delivery = candidate.fast_delivery
                     db.add(source_product)
                     db.commit()
 

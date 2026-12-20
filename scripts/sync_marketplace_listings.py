@@ -107,6 +107,7 @@ def refresh_other_stores(db, origin: SourceProduct) -> int:
         else:
             row.current_price = live.price
             row.stock_available = live.stock_available
+            row.fast_delivery = live.fast_delivery
         row.last_checked_at = utcnow()
         db.commit()
         fetched += 1
@@ -179,6 +180,7 @@ def main() -> None:
                 else:
                     source_product.current_price = live.price
                     source_product.stock_available = live.stock_available
+                    source_product.fast_delivery = live.fast_delivery
                     source_product.last_checked_at = utcnow()
                     db.commit()
                     inputs = build_opportunity_inputs(

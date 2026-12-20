@@ -470,3 +470,19 @@ def test_catalog_twin_needs_a_catalog_product_and_a_related_listing() -> None:
     assert catalog_twin({"catalog_product_id": "MCO1", "item_relations": [{"id": "MCO2"}]})
     assert not catalog_twin({"catalog_product_id": "MCO1", "item_relations": []})
     assert not catalog_twin({"item_relations": [{"id": "MCO2"}]})
+
+
+def test_handling_time_is_shorter_for_next_day_products() -> None:
+    from backend.app.integrations.mercadolibre import handling_time, with_standard_terms
+
+    assert handling_time(True) == "2 días"
+    assert handling_time(False) == "4 días"
+    four = with_standard_terms(None)
+    assert four is not None
+    assert {"id": "MANUFACTURING_TIME", "value_name": "4 días"} in four
+    # A listing at 4 days is moved to 2 when its product turns fast, and back.
+    two = with_standard_terms(four, "2 días")
+    assert two is not None
+    assert {"id": "MANUFACTURING_TIME", "value_name": "2 días"} in two
+    assert with_standard_terms(two, "2 días") is None
+    assert with_standard_terms(two) is not None

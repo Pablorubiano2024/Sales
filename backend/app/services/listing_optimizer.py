@@ -100,10 +100,10 @@ from backend.app.core.config import Settings
 from backend.app.core.logging import get_logger
 from backend.app.core.time import utcnow
 from backend.app.integrations.mercadolibre import (
-    HANDLING_TIME,
     LISTING_QUANTITY,
     WARRANTY,
     MercadoLibreAdapter,
+    handling_time,
     with_standard_terms,
 )
 from backend.app.jobs.discovery import build_sku
@@ -732,9 +732,11 @@ def optimize_listing(
         result.skipped = f"estado real '{item.get('status')}'"
         return result
     is_paused = item["status"] == "paused"
-    sale_terms = with_standard_terms(item.get("sale_terms"))
+    _, origin = origin_source(db, listing)
+    handling = handling_time(bool(origin and origin.fast_delivery))
+    sale_terms = with_standard_terms(item.get("sale_terms"), handling)
     if sale_terms is not None:
-        result.actions.append(f"tiempo de disponibilidad {HANDLING_TIME}, {WARRANTY}")
+        result.actions.append(f"tiempo de disponibilidad {handling}, {WARRANTY}")
         if apply:
             ml.update_listing(listing.external_id, sale_terms=sale_terms)
     keys = listing_keys(listing.product_id, item)

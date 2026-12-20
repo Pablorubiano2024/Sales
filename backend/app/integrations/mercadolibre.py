@@ -56,6 +56,18 @@ EXPIRY_SAFETY_MARGIN = timedelta(minutes=5)
 # the 7 sales bought there missed MercadoLibre's dispatch deadline
 # ("delayed": Kalley diadema 12-01, both microwaves of 12-12).
 HANDLING_TIME = "4 días"
+# For a product the store puts in our hands by the next day (Falabella
+# "Retira hoy/mañana", "Llega mañana" in Bogotá; the owner picks up at
+# Unicentro, 2026-12-20): bought the day of the sale, it's with us the
+# next and dispatched that day or the one after. Not 0-1 days: one store
+# slip would mean a late dispatch, and lateness hurts the whole account.
+FAST_HANDLING_TIME = "2 días"
+
+
+def handling_time(fast_delivery: bool) -> str:
+    return FAST_HANDLING_TIME if fast_delivery else HANDLING_TIME
+
+
 # Units offered per listing. Was 1 (we buy each sale from the store); 2
 # since 2026-12-02, owner's decision: MercadoLibre's quality score asks
 # every listing for "2 o más unidades disponibles". Two sales at once
@@ -82,22 +94,28 @@ def _term_matches(current: dict[str, Any], wanted: dict[str, str]) -> bool:
     return current.get("value_name") == wanted["value_name"]
 
 
-def with_standard_terms(sale_terms: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
-    """`sale_terms` with STANDARD_TERMS set (others kept), or None if
-    they're all already set that way."""
+def with_standard_terms(
+    sale_terms: list[dict[str, Any]] | None, handling: str = HANDLING_TIME
+) -> list[dict[str, Any]] | None:
+    """`sale_terms` with STANDARD_TERMS set (others kept), MANUFACTURING_TIME
+    at `handling`, or None if they're all already set that way."""
+    wanted_terms = {
+        **STANDARD_TERMS,
+        "MANUFACTURING_TIME": {"id": "MANUFACTURING_TIME", "value_name": handling},
+    }
     terms = list(sale_terms or [])
     current = {t.get("id"): t for t in terms}
     if all(
         term_id in current and _term_matches(current[term_id], wanted)
-        for term_id, wanted in STANDARD_TERMS.items()
+        for term_id, wanted in wanted_terms.items()
     ):
         return None
     others = [
         {"id": t["id"], "value_name": t["value_name"]}
         for t in terms
-        if t.get("id") not in STANDARD_TERMS and t.get("value_name")
+        if t.get("id") not in wanted_terms and t.get("value_name")
     ]
-    return [*others, *(dict(term) for term in STANDARD_TERMS.values())]
+    return [*others, *(dict(term) for term in wanted_terms.values())]
 
 
 # ready_to_ship substatuses meaning the seller already left the package at
@@ -269,6 +287,7 @@ class MercadoLibreAdapter(MarketplaceAdapter):
         available_quantity: int = LISTING_QUANTITY,
         pictures: list[str] | None = None,
         extra_attributes: list[dict[str, str]] | None = None,
+        handling: str = HANDLING_TIME,
     ) -> MarketplaceListingInfo:
         """POST /items. Payload verified against MercadoLibre's own docs
         (developers.mercadolibre.com.ar/publica-productos, updated
@@ -321,7 +340,7 @@ class MercadoLibreAdapter(MarketplaceAdapter):
                 {"id": "MODEL", "value_name": model},
                 *(extra_attributes or []),
             ],
-            "sale_terms": with_standard_terms(None),
+            "sale_terms": with_standard_terms(None, handling),
         }
         if pictures:
             payload["pictures"] = [{"source": url} for url in pictures]

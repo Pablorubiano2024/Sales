@@ -29,7 +29,11 @@ class FakeStore:
 
     def get_product(self, external_id):
         price = self.prices.get(external_id)
-        return None if price is None else SimpleNamespace(price=price, stock_available=True)
+        return (
+            None
+            if price is None
+            else SimpleNamespace(price=price, stock_available=True, fast_delivery=False)
+        )
 
 
 def _row(db: Session, product: Product, store: str, ext: str, age: timedelta) -> SourceProduct:

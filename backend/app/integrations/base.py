@@ -68,6 +68,12 @@ class SourceProductInfo:
     # items): both can say what the name doesn't, e.g. a display unit.
     description: str | None = None
     seller: str | None = None
+    # The store can put it in our hands by the next day: pickup today or
+    # tomorrow, or home delivery tomorrow, for the store's default location
+    # (Falabella's is Usaquén, Bogotá: the owner picks up at Unicentro the
+    # same or next day, 2026-12-20). Such listings promise a shorter
+    # handling time (mercadolibre.handling_time).
+    fast_delivery: bool = False
 
 
 class SourceAdapter(ABC):

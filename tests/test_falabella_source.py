@@ -382,3 +382,23 @@ def test_search_products_sends_promo_filters() -> None:
         transport=httpx.MockTransport(handler), search_filters=PROMO_FILTERS
     )
     assert len(adapter.search_products("microondas")) == 1
+
+
+def test_fast_delivery_from_search_stickers_and_page_badges() -> None:
+    from backend.app.integrations.falabella_source import fast_from_page, fast_from_stickers
+
+    assert fast_from_stickers({"meatStickers": [{"type": "cc_same_day"}]})
+    assert fast_from_stickers({"meatStickers": [{"type": "envio_plus"}, {"type": "next_day"}]})
+    # "Envío Plus+" alone is not next-day (2026-12-20).
+    assert not fast_from_stickers({"meatStickers": [{"type": "envio_plus"}]})
+    assert not fast_from_stickers({})
+
+    badge = (
+        '<span id="testId-Pod-badges-{}" style="x" '
+        'class="jsx-1 pod-badges-item-PDP pod-badges-item">{}</span>'
+    )
+    assert fast_from_page(badge.format("Retira hoy", "Retira hoy"))
+    assert fast_from_page(badge.format("Llega mañana", "Llega mañana"))
+    assert not fast_from_page(badge.format("Llega antes de Navidad", "x"))
+    # A badge of a recommended product (no PDP class) doesn't count.
+    assert not fast_from_page('<span id="testId-Pod-badges-Retira hoy" class="pod-badges-item">')

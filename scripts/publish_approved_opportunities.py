@@ -74,7 +74,10 @@ import httpx  # noqa: E402
 from backend.app.core.config import get_settings  # noqa: E402
 from backend.app.core.database import SessionLocal, init_db  # noqa: E402
 from backend.app.core.logging import get_logger  # noqa: E402
-from backend.app.integrations.mercadolibre import MercadoLibreAdapter  # noqa: E402
+from backend.app.integrations.mercadolibre import (
+    MercadoLibreAdapter,  # noqa: E402
+    handling_time,  # noqa: E402
+)
 from backend.app.integrations.rate_limit import RetryOn429Transport  # noqa: E402
 from backend.app.models.analytics import AnalyticsEvent, AnalyticsEventType  # noqa: E402
 from backend.app.models.lifecycle import LifecycleStage, OpportunityLifecycleEvent  # noqa: E402
@@ -457,6 +460,7 @@ def main() -> None:
                             listing_type_id=LISTING_TYPE_ID,
                             pictures=pictures,
                             extra_attributes=extra_attributes,
+                            handling=handling_time(live.fast_delivery),
                         )
                         break
                     except RuntimeError as exc:

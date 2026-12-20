@@ -266,6 +266,7 @@ class FalabellaSourceAdapter(SourceAdapter):
             reference_price=_reference_price(prices),
             image_urls=tuple(_full_size(u) for u in (item.get("mediaUrls") or []) if u),
             brand=item.get("brand") or None,
+            fast_delivery=fast_from_stickers(item),
         )
 
     def search_products(self, query: str, limit: int = 20) -> list[SourceProductInfo]:
@@ -353,6 +354,7 @@ class FalabellaSourceAdapter(SourceAdapter):
             specifications=specifications,
             description=_plain_text(product.get("description"), product.get("longDescription")),
             seller=((product.get("sellerInfo") or {}).get("sellerName") or None),
+            fast_delivery=fast_from_page(response.text),
         )
 
     def get_price(self, external_id: str) -> Decimal | None:
@@ -366,6 +368,26 @@ class FalabellaSourceAdapter(SourceAdapter):
     def get_product_url(self, external_id: str) -> str | None:
         base = str(self._client.base_url).rstrip("/")
         return f"{base}/{self._path_prefix}/product/{external_id}"
+
+
+# Delivery stickers meaning "in our hands by tomorrow" (search results'
+# meatStickers types; the product page shows the same as PDP badges).
+# "Envío Plus+" is not one: ~295,000 products carry it, most without
+# "Llega mañana" (checked 2026-12-20).
+FAST_STICKER_TYPES = {"cc_same_day", "cc_next_day", "same_day", "next_day"}
+FAST_BADGE_LABELS = {"retira hoy", "retira mañana", "llega hoy", "llega mañana"}
+_PDP_BADGE = re.compile(r'id="testId-Pod-badges-([^"]+)"[^>]*class="[^"]*pod-badges-item-PDP')
+
+
+def fast_from_stickers(item: dict[str, Any]) -> bool:
+    return any(s.get("type") in FAST_STICKER_TYPES for s in item.get("meatStickers") or [])
+
+
+def fast_from_page(page_html: str) -> bool:
+    return any(
+        html.unescape(label).strip().lower() in FAST_BADGE_LABELS
+        for label in _PDP_BADGE.findall(page_html)
+    )
 
 
 class HomecenterSourceAdapter(FalabellaSourceAdapter):
