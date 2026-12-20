@@ -214,6 +214,9 @@ class FalabellaSourceAdapter(SourceAdapter):
     #: against — cosmetic, but misleading ones just say "Falabella" for
     #: every site would work against the "never invent/mislead" principle.
     source_label = "Falabella"
+    # Store pickup ("Retira hoy/mañana") counts as next-day: the owner
+    # picks up at Falabella Unicentro (2026-12-20).
+    store_pickup = True
 
     def __init__(
         self,
@@ -266,7 +269,7 @@ class FalabellaSourceAdapter(SourceAdapter):
             reference_price=_reference_price(prices),
             image_urls=tuple(_full_size(u) for u in (item.get("mediaUrls") or []) if u),
             brand=item.get("brand") or None,
-            fast_delivery=fast_from_stickers(item),
+            fast_delivery=fast_from_stickers(item, pickup=self.store_pickup),
         )
 
     def search_products(self, query: str, limit: int = 20) -> list[SourceProductInfo]:
@@ -354,7 +357,7 @@ class FalabellaSourceAdapter(SourceAdapter):
             specifications=specifications,
             description=_plain_text(product.get("description"), product.get("longDescription")),
             seller=((product.get("sellerInfo") or {}).get("sellerName") or None),
-            fast_delivery=fast_from_page(response.text),
+            fast_delivery=fast_from_page(response.text, pickup=self.store_pickup),
         )
 
     def get_price(self, external_id: str) -> Decimal | None:
@@ -374,19 +377,24 @@ class FalabellaSourceAdapter(SourceAdapter):
 # meatStickers types; the product page shows the same as PDP badges).
 # "Envío Plus+" is not one: ~295,000 products carry it, most without
 # "Llega mañana" (checked 2026-12-20).
-FAST_STICKER_TYPES = {"cc_same_day", "cc_next_day", "same_day", "next_day"}
-FAST_BADGE_LABELS = {"retira hoy", "retira mañana", "llega hoy", "llega mañana"}
+# Store pickup counts only where the owner picks up (Falabella Unicentro):
+# Homecenter keeps just home delivery.
+DELIVERY_STICKER_TYPES = {"same_day", "next_day"}
+PICKUP_STICKER_TYPES = {"cc_same_day", "cc_next_day"}
+DELIVERY_BADGE_LABELS = {"llega hoy", "llega mañana"}
+PICKUP_BADGE_LABELS = {"retira hoy", "retira mañana"}
 _PDP_BADGE = re.compile(r'id="testId-Pod-badges-([^"]+)"[^>]*class="[^"]*pod-badges-item-PDP')
 
 
-def fast_from_stickers(item: dict[str, Any]) -> bool:
-    return any(s.get("type") in FAST_STICKER_TYPES for s in item.get("meatStickers") or [])
+def fast_from_stickers(item: dict[str, Any], *, pickup: bool = True) -> bool:
+    types = DELIVERY_STICKER_TYPES | (PICKUP_STICKER_TYPES if pickup else set())
+    return any(s.get("type") in types for s in item.get("meatStickers") or [])
 
 
-def fast_from_page(page_html: str) -> bool:
+def fast_from_page(page_html: str, *, pickup: bool = True) -> bool:
+    labels = DELIVERY_BADGE_LABELS | (PICKUP_BADGE_LABELS if pickup else set())
     return any(
-        html.unescape(label).strip().lower() in FAST_BADGE_LABELS
-        for label in _PDP_BADGE.findall(page_html)
+        html.unescape(label).strip().lower() in labels for label in _PDP_BADGE.findall(page_html)
     )
 
 
@@ -397,6 +405,7 @@ class HomecenterSourceAdapter(FalabellaSourceAdapter):
     docstring)."""
 
     source_label = "Homecenter"
+    store_pickup = False
 
     def __init__(
         self,

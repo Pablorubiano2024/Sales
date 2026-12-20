@@ -402,3 +402,12 @@ def test_fast_delivery_from_search_stickers_and_page_badges() -> None:
     assert not fast_from_page(badge.format("Llega antes de Navidad", "x"))
     # A badge of a recommended product (no PDP class) doesn't count.
     assert not fast_from_page('<span id="testId-Pod-badges-Retira hoy" class="pod-badges-item">')
+
+
+def test_homecenter_counts_home_delivery_only() -> None:
+    from backend.app.integrations.falabella_source import fast_from_stickers
+
+    pickup = {"meatStickers": [{"type": "cc_same_day"}]}
+    assert fast_from_stickers(pickup)
+    assert not fast_from_stickers(pickup, pickup=False)
+    assert fast_from_stickers({"meatStickers": [{"type": "next_day"}]}, pickup=False)
