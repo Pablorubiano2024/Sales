@@ -52,6 +52,24 @@ def build_sku(source_name: str, external_id: str) -> str:
     return f"{prefix}-{digest}"
 
 
+# Homecenter charges home delivery by product (38,900 for a Recco fan,
+# 2026-12-21) unless an app order reaches HOMECENTER_FREE_DELIVERY_MIN, and
+# the owner can't pick it up near home. A cheaper item costs what the cart
+# is padded with, never more than paying the delivery. Alkosto and Ktronix
+# deliver free; Falabella is picked up at Unicentro.
+HOMECENTER = "Homecenter Colombia"
+HOMECENTER_FREE_DELIVERY_MIN = Decimal("99900")
+HOMECENTER_DELIVERY_COST = Decimal("38900")
+
+
+def store_delivery_cost(source_name: str | None, buy_price: Decimal) -> Decimal:
+    """What getting the product from the store to the owner costs on top
+    of its price."""
+    if source_name != HOMECENTER or buy_price >= HOMECENTER_FREE_DELIVERY_MIN:
+        return Decimal("0")
+    return min(HOMECENTER_FREE_DELIVERY_MIN - buy_price, HOMECENTER_DELIVERY_COST)
+
+
 def build_opportunity_inputs(
     candidate: SourceProductInfo,
     product_id: str,
@@ -62,6 +80,7 @@ def build_opportunity_inputs(
     min_buy_price_cop: Decimal,
     estimated_sell_price_multiplier: Decimal = Decimal("1.8"),
     marketplace_fee_pct: Decimal | None = None,
+    source_name: str | None = None,
 ) -> OpportunityCreate | None:
     """Convert a live `SourceProductInfo` into the inputs `evaluate_opportunity`
     needs — the same buy/sell/fee math `run_discovery` uses for a fresh
@@ -105,6 +124,7 @@ def build_opportunity_inputs(
         sell_price=float(estimated_sell_price),
         marketplace_fee=float(marketplace_fee),
         shipping_cost=float(shipping_cost_cop),
+        other_cost=float(store_delivery_cost(source_name, buy_price_cop)),
     )
 
 
@@ -253,6 +273,7 @@ def run_discovery(
                     shipping_cost_cop,
                     min_buy_price_cop,
                     estimated_sell_price_multiplier,
+                    source_name=source.name,
                 )
                 if inputs is None:
                     logger.info(

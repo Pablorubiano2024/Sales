@@ -442,3 +442,31 @@ def test_an_item_keeps_its_linked_row_after_a_rename(
 
     assert db_session.query(Product).count() == 1
     assert db_session.query(SourceProduct).one().current_price == Decimal("1200000.00")
+
+
+def test_store_delivery_cost_pads_cheap_homecenter_orders(_fixed_rate_settings: Settings) -> None:
+    """A Homecenter item under the app's free-delivery minimum costs what
+    pads the cart to it, capped at paying the delivery; other stores and
+    dearer items cost nothing extra."""
+    cost = discovery_module.store_delivery_cost
+    assert cost("Homecenter Colombia", Decimal("79900")) == Decimal("20000")
+    assert cost("Homecenter Colombia", Decimal("40000")) == Decimal("38900")
+    assert cost("Homecenter Colombia", Decimal("99900")) == Decimal("0")
+    assert cost("Alkosto Colombia", Decimal("50000")) == Decimal("0")
+    assert cost(None, Decimal("50000")) == Decimal("0")
+
+    candidate = SourceProductInfo(
+        external_id="x", name="Fan", price=Decimal("79900"), currency="COP", stock_available=True
+    )
+    inputs = discovery_module.build_opportunity_inputs(
+        candidate,
+        "product-1",
+        "source-1",
+        "marketplace-1",
+        _fixed_rate_settings,
+        shipping_cost_cop=Decimal("0"),
+        min_buy_price_cop=Decimal("0"),
+        source_name="Homecenter Colombia",
+    )
+    assert inputs is not None
+    assert inputs.other_cost == 20000.0
