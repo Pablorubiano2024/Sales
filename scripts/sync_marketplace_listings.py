@@ -206,7 +206,16 @@ def main() -> None:
                             reason = f"reclasificada como '{opportunity.status.value}'"
 
                 if reason and is_active:
-                    listing_service.pause_listing(db, ml_adapter, listing, reason=reason)
+                    # MercadoLibre refuses to change an item it holds under
+                    # review (2026-12-22): one such item must not stop the
+                    # check for every listing after it.
+                    try:
+                        listing_service.pause_listing(db, ml_adapter, listing, reason=reason)
+                    except RuntimeError as exc:
+                        db.rollback()
+                        print(f"NO PAUSADA {label}: {reason} ({exc})")
+                        skipped += 1
+                        continue
                     print(f"PAUSADA  {label}: {reason}")
                     paused += 1
                     continue
