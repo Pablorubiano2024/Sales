@@ -18,6 +18,7 @@ responses, never guess a payload shape).
 
 from __future__ import annotations
 
+from collections.abc import Generator
 from datetime import timedelta
 from decimal import Decimal
 from typing import Any
@@ -43,9 +44,10 @@ API_BASE_URL = "https://api.mercadolibre.com"
 TOKEN_URL = f"{API_BASE_URL}/oauth/token"
 DEFAULT_TIMEOUT = 15.0
 MARKETPLACE_NAME = "MercadoLibre Colombia"
-# Refresh a little before the real 6h expiry to avoid a request racing the
-# exact expiry instant.
-EXPIRY_SAFETY_MARGIN = timedelta(minutes=5)
+# Refresh well before the real 6h expiry: a stock check takes ~10 minutes,
+# so with the old 5-minute margin the token could expire in the middle of
+# one (2026-12-23, twice in a day). Longer jobs are covered by _TokenAuth.
+EXPIRY_SAFETY_MARGIN = timedelta(minutes=20)
 
 
 # Every item's "tiempo de disponibilidad" (sale term MANUFACTURING_TIME).
@@ -123,6 +125,24 @@ def with_standard_terms(
 HANDED_OVER_SUBSTATUSES = {"dropped_off", "picked_up", "in_hub"}
 
 
+class _TokenAuth(httpx.Auth):
+    """Repeats a request once with a renewed token when MercadoLibre answers
+    401. Safe for writes too: a 401 means the first try did nothing."""
+
+    def __init__(self, adapter: MercadoLibreAdapter) -> None:
+        self._adapter = adapter
+
+    def auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response, None]:
+        response = yield request
+        scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+        if response.status_code != 401 or scheme != "Bearer":
+            return
+        new_token = self._adapter._renew_rejected_token(token)  # noqa: SLF001
+        if new_token is not None:
+            request.headers["Authorization"] = f"Bearer {new_token}"
+            yield request
+
+
 class MercadoLibreAdapter(MarketplaceAdapter):
     """Adapter for MercadoLibre Colombia. Requires a `db.Session` because,
     unlike a stateless API-key source like CJdropshipping, it has to load
@@ -139,8 +159,12 @@ class MercadoLibreAdapter(MarketplaceAdapter):
         self._settings = get_settings()
         self._db = db
         self._client = httpx.Client(
-            base_url=base_url, timeout=timeout, transport=RetryOn429Transport(transport)
+            base_url=base_url,
+            timeout=timeout,
+            transport=RetryOn429Transport(transport),
+            auth=_TokenAuth(self),
         )
+        self._renewed_after_401 = False
         self._authenticated = False
         self._access_token: str | None = None
         self._user_id: int | None = None
@@ -192,6 +216,26 @@ class MercadoLibreAdapter(MarketplaceAdapter):
         credential.expires_at = utcnow() + timedelta(seconds=payload["expires_in"])
         self._db.commit()
         return True
+
+    def _renew_rejected_token(self, rejected: str) -> str | None:
+        """A working token to replace one MercadoLibre just refused, or None."""
+        credential = self._get_credential()
+        if credential is None:
+            return None
+        # Another job may have renewed it already. The refresh_token is
+        # single-use, so use that job's token instead of refreshing again.
+        self._db.refresh(credential)
+        if credential.access_token == rejected:
+            # Once per adapter: a 401 that survives a new token isn't about
+            # expiry, and must not trigger a refresh on every request.
+            if self._renewed_after_401:
+                return None
+            self._renewed_after_401 = True
+            logger.info("MercadoLibre rejected the token mid-run; renewing it.")
+            if not self._refresh(credential):
+                return None
+        self._access_token = credential.access_token
+        return self._access_token
 
     def authenticate(self) -> bool:
         credential = self._get_credential()

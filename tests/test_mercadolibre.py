@@ -137,6 +137,97 @@ def test_authenticate_returns_false_when_verification_call_fails(
         assert adapter.authenticate() is False
 
 
+def _expiring_token_handler(calls: list[tuple[str, str]], valid: str) -> httpx.MockTransport:
+    """Accepts only the `valid` token; /oauth/token hands out new-access-token."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        token = request.headers.get("authorization", "").removeprefix("Bearer ")
+        calls.append((request.url.path, token))
+        if request.url.path == "/oauth/token":
+            return httpx.Response(
+                200,
+                json={
+                    "access_token": "new-access-token",
+                    "expires_in": 21600,
+                    "refresh_token": "new-refresh-token",
+                },
+            )
+        if token != valid:
+            return httpx.Response(401, json={"message": "invalid access token"})
+        return httpx.Response(
+            200,
+            json={
+                "id": "MCO1",
+                "title": "T",
+                "price": 1000,
+                "currency_id": "COP",
+                "status": "active",
+            },
+        )
+
+    return httpx.MockTransport(handler)
+
+
+def test_token_expiring_mid_run_is_renewed_and_the_request_repeated(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ml_module, "get_settings", lambda: FAKE_SETTINGS)
+    credential = _make_credential(db_session, expires_in=timedelta(hours=5))
+    calls: list[tuple[str, str]] = []
+
+    transport = _expiring_token_handler(calls, valid="new-access-token")
+    with MercadoLibreAdapter(db_session, transport=transport) as adapter:
+        adapter._authenticated = True  # noqa: SLF001
+        adapter._access_token = "old-access-token"  # noqa: SLF001
+        assert adapter.get_listing("MCO1") is not None
+        assert adapter.get_listing("MCO1") is not None
+
+    assert calls == [
+        ("/items/MCO1", "old-access-token"),
+        ("/oauth/token", ""),
+        ("/items/MCO1", "new-access-token"),
+        ("/items/MCO1", "new-access-token"),
+    ]
+    db_session.refresh(credential)
+    assert credential.refresh_token == "new-refresh-token"
+
+
+def test_token_already_renewed_by_another_job_is_reused(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ml_module, "get_settings", lambda: FAKE_SETTINGS)
+    credential = _make_credential(db_session, expires_in=timedelta(hours=5))
+    credential.access_token = "other-job-token"
+    db_session.commit()
+    calls: list[tuple[str, str]] = []
+
+    transport = _expiring_token_handler(calls, valid="other-job-token")
+    with MercadoLibreAdapter(db_session, transport=transport) as adapter:
+        adapter._authenticated = True  # noqa: SLF001
+        adapter._access_token = "old-access-token"  # noqa: SLF001
+        assert adapter.get_listing("MCO1") is not None
+
+    assert calls == [("/items/MCO1", "old-access-token"), ("/items/MCO1", "other-job-token")]
+
+
+def test_a_401_that_survives_a_new_token_refreshes_only_once(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ml_module, "get_settings", lambda: FAKE_SETTINGS)
+    _make_credential(db_session, expires_in=timedelta(hours=5))
+    calls: list[tuple[str, str]] = []
+
+    transport = _expiring_token_handler(calls, valid="none-works")
+    with MercadoLibreAdapter(db_session, transport=transport) as adapter:
+        adapter._authenticated = True  # noqa: SLF001
+        adapter._access_token = "old-access-token"  # noqa: SLF001
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match="401"):
+                adapter.get_listing("MCO1")
+
+    assert [path for path, _ in calls].count("/oauth/token") == 1
+
+
 def test_create_listing_requires_category_id(
     db_session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
