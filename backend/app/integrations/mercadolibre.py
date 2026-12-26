@@ -19,7 +19,7 @@ responses, never guess a payload shape).
 from __future__ import annotations
 
 from collections.abc import Generator
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -686,13 +686,20 @@ class MercadoLibreAdapter(MarketplaceAdapter):
         data: dict[str, Any] = response.json()
         return data
 
-    def get_price_benchmark(self, item_id: str) -> Decimal | None:
+    def get_price_benchmark(
+        self, item_id: str, newer_than: datetime | None = None
+    ) -> Decimal | None:
         """Cheapest comparable offer MercadoLibre benchmarks one of OUR items
         against (GET /suggestions/items/{id}/details `lowest_price`, the
         "Con precio alto" data in the seller center). Only when the item has
         a benchmark ("with_benchmark_*"): most items answer 404 (verified
         2026-12-02, 7 of 68 had one). None = unknown. Still works while
-        /products/{id}/items is 403 (since 2026-11-23)."""
+        /products/{id}/items is 403 (since 2026-11-23).
+
+        MercadoLibre refreshes these whenever it likes, and `lowest_price`
+        can be our own old price: on 2026-12-25 the CM618 coffee maker's
+        was 14 days old, our former 181,900, and undid that week's raise.
+        So one updated before `newer_than` counts as unknown."""
         response = self._client.get(
             f"/suggestions/items/{item_id}/details", headers=self._auth_headers()
         )
@@ -701,6 +708,13 @@ class MercadoLibreAdapter(MarketplaceAdapter):
         data = response.json()
         if not str(data.get("status", "")).startswith("with_benchmark"):
             return None
+        if newer_than is not None:
+            try:
+                updated = datetime.strptime(str(data.get("last_updated")), "%d-%m-%Y %H:%M:%S")
+            except ValueError:
+                return None
+            if updated < newer_than:
+                return None
         amount = (data.get("lowest_price") or {}).get("amount")
         return Decimal(str(amount)) if amount else None
 

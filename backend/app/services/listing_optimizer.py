@@ -116,7 +116,7 @@ from backend.app.models.marketplace import (
 from backend.app.models.opportunity import Opportunity, OpportunityStatus
 from backend.app.models.source import Source, SourceProduct
 from backend.app.services import category_lookup, listing_characteristics, listing_service
-from backend.app.services.market_check import web_competitor_prices
+from backend.app.services.market_check import web_competitor_prices, web_seller_found_at
 from backend.app.services.product_matcher import name_numbers, name_variants
 
 logger = get_logger(__name__)
@@ -798,8 +798,14 @@ def optimize_listing(
             db.commit()
     competitors = _competitor_prices(ml, known_catalogs)
     if competitors is None:
-        # MercadoLibre's own price benchmark for this item, when it has one.
-        benchmark = ml.get_price_benchmark(listing.external_id)
+        # MercadoLibre's own price benchmark for this item, when it has one
+        # and the owner's last search-page check didn't find a seller later.
+        found_at = (
+            web_seller_found_at(db, listing.product_id)
+            if settings.web_prices_in_optimizer
+            else None
+        )
+        benchmark = ml.get_price_benchmark(listing.external_id, newer_than=found_at)
         if benchmark is not None:
             competitors = [benchmark]
     from_web = False

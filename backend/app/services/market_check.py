@@ -39,7 +39,7 @@ GENERIC_MODELS = {"generico", "generic", "na", "n/a", "otro", "otros"}
 # Size, power and capacity figures, not model codes.
 _UNIT_RE = re.compile(
     r"^(?:\d+(?:[.,]\d+)?(?:l|lt|lts|litros|w|v|hz|gb|tb|mah|cm|mm|kg|g|ml|oz|lm|lms|"
-    r"pulgadas|pulg|tazas|pies|p|k|mp|x)|ip\d+|hdr\d+|3lcd|wifi\d+|usb\d+)$"
+    r"pulgadas|pulg|tazas|pies|hora|horas|hrs|gen|p|k|mp|x)|ip\d+|hdr\d+|3lcd|wifi\d+|usb\d+)$"
 )
 
 
@@ -124,6 +124,17 @@ def web_competitor_prices(
     if row is None or (now or utcnow()) - row.checked_at > MAX_CHECK_AGE:
         return None
     return [Decimal(row.cheapest_price)] if row.cheapest_price is not None else []
+
+
+def web_seller_found_at(
+    db: Session, product_id: str, now: datetime | None = None
+) -> datetime | None:
+    """When the last check that still counts found another seller; None
+    when there is no recent check or it found nobody."""
+    if not web_competitor_prices(db, product_id, now):
+        return None
+    row = db.query(WebPriceCheck).filter_by(product_id=product_id).one()
+    return row.checked_at
 
 
 # Reason prefix of a pause made from a search-page check, so a later check

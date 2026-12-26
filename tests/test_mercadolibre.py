@@ -6,7 +6,7 @@ docs (see mercadolibre.py's module docstring for the verified source)."""
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -639,6 +639,25 @@ def test_get_price_benchmark(
         adapter._authenticated = True  # noqa: SLF001
         adapter._access_token = "tok"  # noqa: SLF001
         assert adapter.get_price_benchmark("MCO4670160236") == expected
+
+
+def test_get_price_benchmark_ignores_one_older_than_our_check(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ml_module, "get_settings", lambda: FAKE_SETTINGS)
+    # CM618, 2026-12-25: day first, "11-12" is 11 December.
+    body = {
+        "status": "with_benchmark_high",
+        "lowest_price": {"amount": 181900},
+        "last_updated": "11-12-2026 16:01:25",
+    }
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=body))
+    with MercadoLibreAdapter(db_session, transport=transport) as adapter:
+        adapter._authenticated = True  # noqa: SLF001
+        adapter._access_token = "tok"  # noqa: SLF001
+        benchmark = adapter.get_price_benchmark
+        assert benchmark("MCO1", newer_than=datetime(2026, 12, 25)) is None
+        assert benchmark("MCO1", newer_than=datetime(2026, 12, 1)) == Decimal("181900")
 
 
 def test_set_description_posts_then_replaces_an_existing_one(db_session: Session) -> None:

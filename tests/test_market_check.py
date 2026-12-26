@@ -28,6 +28,7 @@ from backend.app.services.market_check import (
     web_competitor_prices,
     web_pause_action,
     web_raise_price,
+    web_seller_found_at,
 )
 
 
@@ -51,6 +52,9 @@ def test_model_key_ignores_sizes_and_capacities() -> None:
     assert model_key("Báscula Corporal Digital Inteligente", "Genérico") is None
     assert model_key("Mini Proyector Led 5000lm Android 11", None) is None
     assert model_key("Camara Dahua 2MP Full Color IP67", None) is None
+    # Battery life and generation (2026-12-24, matched any "45 horas" headphones).
+    sleve = "Audífonos Inalámbricos Bluetooth Sleve Pulse ANC 2Gen Over Ear 45hora de Batería"
+    assert model_key(sleve, None) is None
 
 
 def test_model_key_ignores_a_model_that_is_a_phrase() -> None:
@@ -77,6 +81,8 @@ def test_web_competitor_prices(db_session: Session) -> None:
     db_session.commit()
 
     assert web_competitor_prices(db_session, product.id) == [D("289900")]
+    assert web_seller_found_at(db_session, product.id) is not None
+    assert web_seller_found_at(db_session, other.id) is None
     # Nobody else sells it: no competitors, not unknown.
     assert web_competitor_prices(db_session, other.id) == []
     later = utcnow() + MAX_CHECK_AGE + timedelta(hours=1)
