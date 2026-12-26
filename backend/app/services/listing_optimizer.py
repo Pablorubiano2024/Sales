@@ -114,6 +114,7 @@ from backend.app.models.marketplace import (
     MarketplaceProduct,
 )
 from backend.app.models.opportunity import Opportunity, OpportunityStatus
+from backend.app.models.order import Order
 from backend.app.models.source import Source, SourceProduct
 from backend.app.services import category_lookup, listing_characteristics, listing_service
 from backend.app.services.market_check import web_competitor_prices, web_seller_found_at
@@ -463,21 +464,44 @@ def listing_costs(
     return ListingCosts(buy, other, fee_for, ship_for, floor)
 
 
-def web_price_decision(decision: PriceDecision, current: Decimal) -> PriceDecision:
+def web_price_decision(
+    decision: PriceDecision,
+    current: Decimal,
+    floor: Decimal | None = None,
+    *,
+    keep_price: bool = False,
+) -> PriceDecision:
     """What the optimizer may do with a search-page check (owner's choice,
     2026-12-18): lower the price toward a cheaper seller, down to the
     minimum profitable price, and nothing else. A pause is proposed to the
     owner by scripts/market_check.py instead (the first check would have
     paused 29 live listings, the twice-sold Electrolux microwave among
     them), and the price is never raised (the coffee makers that sell
-    were the cheapest)."""
+    were the cheapest).
+
+    One exception (owner, 2026-12-26): when the store's price went up and
+    ours fell under `floor`, raise it to exactly the floor, which is only
+    reached here when it still undercuts the cheapest seller. The CM618
+    coffee maker had stayed at 179,900 with a floor of 182,900, neither
+    raised nor accepted. `keep_price`: see keeps_price_under_floor."""
     if decision.action == "pause":
         return PriceDecision(
             "price", current, f"{decision.reason} (chequeo web): pausa propuesta, sin cambios"
         )
     if decision.price is not None and decision.price > current:
+        if floor is not None and current < floor and not keep_price:
+            return PriceDecision("price", floor, "subió el costo: se sube al mínimo rentable")
         return PriceDecision("price", current, "chequeo web: el precio no se sube")
     return decision
+
+
+def keeps_price_under_floor(*, has_sales: bool, net: Decimal, min_net_profit: Decimal) -> bool:
+    """A product that already sold keeps its price while each sale still
+    leaves the minimum profit, even if the ROI fell short: the CM2046
+    coffee maker stopped selling when it went up (owner, 2026-12-19 and
+    2026-12-26). Under that profit it is raised like any other (the Recco
+    wall fan, 16,623 per sale on 2026-12-26)."""
+    return has_sales and net >= min_net_profit
 
 
 def catalog_twin(item: dict) -> bool:
@@ -827,7 +851,18 @@ def optimize_listing(
     current = Decimal(str(item["price"]))
     decision = decide_price(floor, current, competitors, launch_mode=launch_mode)
     if from_web:
-        decision = web_price_decision(decision, current)
+        has_sales = bool(item.get("sold_quantity")) or (
+            db.query(Order.id).filter_by(product_id=listing.product_id).first() is not None
+        )
+        net_now = net_profit(current, buy, fee_for(current), ship_for(current), other)
+        decision = web_price_decision(
+            decision,
+            current,
+            floor,
+            keep_price=keeps_price_under_floor(
+                has_sales=has_sales, net=net_now, min_net_profit=settings.min_net_profit
+            ),
+        )
     can_opt_in = bool(catalog_product_id and same_product) and should_opt_in_catalog(
         item, launch_mode=launch_mode
     )

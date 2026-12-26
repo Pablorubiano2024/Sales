@@ -14,6 +14,8 @@ from backend.app.core.time import utcnow
 from backend.app.models.product import Product
 from backend.app.services.listing_optimizer import (
     PriceDecision,
+    decide_price,
+    keeps_price_under_floor,
     list_price_blocker,
     publish_priority,
     web_price_decision,
@@ -116,6 +118,24 @@ def test_web_prices_only_lower_the_price() -> None:
     assert raise_.price == D("338900")
     lower = web_price_decision(PriceDecision("price", D("299900"), "x"), D("357900"))
     assert lower.price == D("299900")
+
+
+def test_web_price_rises_only_to_the_floor_when_the_cost_went_up() -> None:
+    # CM618, 2026-12-26: 179,900, floor 182,900, cheapest seller 249,900.
+    decision = decide_price(D("182900"), D("179900"), [D("249900")])
+    assert web_price_decision(decision, D("179900"), D("182900")).price == D("182900")
+    # At or over the floor it still never rises.
+    assert web_price_decision(decision, D("196900"), D("182900")).price == D("196900")
+    # A cheaper seller than our floor (AFBD42 air fryer): left as is.
+    beaten = decide_price(D("440900"), D("431900"), [D("268000")])
+    assert web_price_decision(beaten, D("431900"), D("440900")).price == D("431900")
+    # CM2046 sold and still earns 52,452: kept. Recco fan earns 16,623: raised.
+    keep = web_price_decision(decision, D("179900"), D("182900"), keep_price=True)
+    assert keep.price == D("179900")
+    minimum = D("20000")
+    assert keeps_price_under_floor(has_sales=True, net=D("52452"), min_net_profit=minimum)
+    assert not keeps_price_under_floor(has_sales=True, net=D("16623"), min_net_profit=minimum)
+    assert not keeps_price_under_floor(has_sales=False, net=D("52452"), min_net_profit=minimum)
 
 
 def test_web_pause_rule() -> None:
