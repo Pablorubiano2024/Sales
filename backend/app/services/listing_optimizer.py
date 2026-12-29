@@ -544,6 +544,28 @@ def stays_paused_without_competitors(
     return needs_competitor_check(db, listing, item)
 
 
+def twin_paused_for_competitor(db: Session, listing: MarketplaceProduct) -> bool:
+    """Another of our listings of this product is paused for a cheaper
+    seller. MercadoLibre links a listing with its catalog twin: pausing or
+    activating one does the same to the other, but only one gets the
+    ListingPause. On 2026-12-29 the JBL Encore, paused against 863,295, was
+    back live at 1,418,900 in 16 minutes through its twin, whose last
+    recorded pause was for the store."""
+    return (
+        db.query(ListingPause.id)
+        .join(MarketplaceProduct, MarketplaceProduct.id == ListingPause.marketplace_product_id)
+        .filter(
+            MarketplaceProduct.product_id == listing.product_id,
+            MarketplaceProduct.marketplace_id == listing.marketplace_id,
+            MarketplaceProduct.id != listing.id,
+            MarketplaceProduct.status == ListingStatus.PAUSED,
+            ListingPause.for_competitor.is_(True),
+        )
+        .first()
+        is not None
+    )
+
+
 def completed_sales(ml: MercadoLibreAdapter) -> int | None:
     """Real completed-sales count from the account's own seller
     reputation (GET /users/me). None if MercadoLibre doesn't return it."""
@@ -851,6 +873,11 @@ def optimize_listing(
         # Only a seller actually found counts: no match proves nothing.
         competitors = web_competitor_prices(db, listing.product_id) or None
         from_web = competitors is not None
+    if is_paused and (competitors is None or from_web) and twin_paused_for_competitor(db, listing):
+        result.skipped = (
+            "sigue pausado: su aviso enlazado está pausado por un competidor más barato"
+        )
+        return result
     if is_paused and from_web and needs_competitor_check(db, listing, item):
         result.skipped = "sigue pausado: el chequeo web no reactiva pausas por competidor"
         return result

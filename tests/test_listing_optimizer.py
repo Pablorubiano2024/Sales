@@ -35,6 +35,7 @@ from backend.app.services.listing_optimizer import (
     shipping_blocker,
     should_opt_in_catalog,
     stays_paused_without_competitors,
+    twin_paused_for_competitor,
 )
 
 D = Decimal
@@ -486,3 +487,41 @@ def test_handling_time_is_shorter_for_next_day_products() -> None:
     assert {"id": "MANUFACTURING_TIME", "value_name": "2 días"} in two
     assert with_standard_terms(two, "2 días") is None
     assert with_standard_terms(two) is not None
+
+
+def test_a_pause_for_a_competitor_holds_the_linked_twin_too(db_session: Session) -> None:
+    # JBL Encore, 2026-12-29: reactivated through its twin in 16 minutes.
+    marketplace = Marketplace(name="MercadoLibre Colombia")
+    product = Product(sku="TWIN-1", name="Parlante")
+    other_product = Product(sku="TWIN-2", name="Otro parlante")
+    db_session.add_all([marketplace, product, other_product])
+    db_session.commit()
+
+    def listing(external_id: str, product_id: str) -> MarketplaceProduct:
+        record = MarketplaceProduct(
+            marketplace_id=marketplace.id,
+            product_id=product_id,
+            external_id=external_id,
+            selling_price=D("1418900"),
+            status=ListingStatus.ACTIVE,
+        )
+        db_session.add(record)
+        db_session.commit()
+        return record
+
+    ml = MagicMock()
+    twin, catalog = listing("MCO1", product.id), listing("MCO2", product.id)
+    unrelated = listing("MCO3", other_product.id)
+
+    listing_service.pause_listing(db_session, ml, twin, "fuente de origen sin stock")
+    assert not twin_paused_for_competitor(db_session, catalog)
+
+    listing_service.pause_listing(db_session, ml, catalog, "competidor", for_competitor=True)
+    assert twin_paused_for_competitor(db_session, twin)
+    # Its own pause is needs_competitor_check's business, not this rule's.
+    assert not twin_paused_for_competitor(db_session, catalog)
+    assert not twin_paused_for_competitor(db_session, unrelated)
+
+    # The record outlives the pause: once live again it holds nothing.
+    listing_service.activate_listing(db_session, ml, catalog)
+    assert not twin_paused_for_competitor(db_session, twin)
