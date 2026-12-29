@@ -138,6 +138,21 @@ def test_web_price_rises_only_to_the_floor_when_the_cost_went_up() -> None:
     assert not keeps_price_under_floor(has_sales=False, net=D("52452"), min_net_profit=minimum)
 
 
+def test_a_sold_product_competes_below_the_roi_floor() -> None:
+    # Electrolux microwave, 2026-12-28: 2 sales, floor 357,900, seller at 352,600.
+    rival = [D("352600")]
+    assert decide_price(D("357900"), D("357900"), rival).action == "pause"
+    sold = decide_price(D("357900"), D("357900"), rival, sold_floor=D("304900"))
+    assert (sold.action, sold.price) == ("price", D("348900"))
+    # Not under the minimum profit, and no jump back up once the rival is gone.
+    cheap = decide_price(D("357900"), D("357900"), [D("300000")], sold_floor=D("304900"))
+    assert cheap.action == "pause"
+    assert decide_price(D("357900"), D("348900"), None, sold_floor=D("304900")).price == D("348900")
+    # A cost increase raises it, still under the rival rather than to the floor.
+    raised = decide_price(D("357900"), D("299900"), rival, sold_floor=D("304900"))
+    assert web_price_decision(raised, D("299900"), D("357900")).price == D("348900")
+
+
 def test_web_pause_rule() -> None:
     def act(**kw: Any) -> str | None:
         base: dict[str, Any] = dict(

@@ -191,17 +191,27 @@ def decide_price(
     competitor_prices: list[Decimal] | None,
     *,
     launch_mode: bool = False,
+    sold_floor: Decimal | None = None,
 ) -> PriceDecision:
+    """`sold_floor`: a lower minimum for a product that already sold, only
+    the minimum profit without the ROI (owner, 2026-12-28: the twice-sold
+    Electrolux microwave was paused over a seller at 352,600 with a floor
+    of 357,900). It competes down to there before being paused."""
     if competitor_prices:
         cheapest = competitor_prices[0]
         under = round_price_down(cheapest * (1 - CATALOG_UNDERCUT))
         if under >= cheapest:
             under = round_price_down(cheapest - 1000)
         if under < floor:
+            if sold_floor is not None and under >= sold_floor:
+                return PriceDecision(
+                    "price", under, f"ya vendió: compite con el más barato ({cheapest:,.0f})"
+                )
+            lowest = floor if sold_floor is None else min(floor, sold_floor)
             return PriceDecision(
                 "pause",
                 None,
-                f"competidor más barato {cheapest:,.0f} < precio mínimo rentable {floor:,.0f}",
+                f"competidor más barato {cheapest:,.0f} < precio mínimo rentable {lowest:,.0f}",
             )
         if launch_mode:
             return PriceDecision("price", floor, "lanzamiento: precio mínimo rentable")
@@ -212,6 +222,8 @@ def decide_price(
         return PriceDecision("price", floor, "lanzamiento: precio mínimo rentable")
     if current_price >= floor:
         return PriceDecision("price", current_price, "sin competencia confirmada: se mantiene")
+    if sold_floor is not None and current_price >= sold_floor:
+        return PriceDecision("price", current_price, "ya vendió: se mantiene")
     return PriceDecision("price", floor, "precio actual bajo el mínimo rentable: se sube al mínimo")
 
 
@@ -490,7 +502,8 @@ def web_price_decision(
         )
     if decision.price is not None and decision.price > current:
         if floor is not None and current < floor and not keep_price:
-            return PriceDecision("price", floor, "subió el costo: se sube al mínimo rentable")
+            target = min(floor, decision.price)  # under the floor only for sold products
+            return PriceDecision("price", target, "subió el costo: se sube al mínimo rentable")
         return PriceDecision("price", current, "chequeo web: el precio no se sube")
     return decision
 
@@ -849,11 +862,19 @@ def optimize_listing(
         result.skipped = "sigue pausado: no se pudo consultar la competencia"
         return result
     current = Decimal(str(item["price"]))
-    decision = decide_price(floor, current, competitors, launch_mode=launch_mode)
+    has_sales = bool(item.get("sold_quantity")) or (
+        db.query(Order.id).filter_by(product_id=listing.product_id).first() is not None
+    )
+    min_roi = Decimal("0") if has_sales else settings.min_roi
+    sold_floor = (
+        minimum_profitable_price(buy, other, fee_for, ship_for, min_roi, settings.min_net_profit)
+        if has_sales
+        else None
+    )
+    decision = decide_price(
+        floor, current, competitors, launch_mode=launch_mode, sold_floor=sold_floor
+    )
     if from_web:
-        has_sales = bool(item.get("sold_quantity")) or (
-            db.query(Order.id).filter_by(product_id=listing.product_id).first() is not None
-        )
         net_now = net_profit(current, buy, fee_for(current), ship_for(current), other)
         decision = web_price_decision(
             decision,
@@ -896,7 +917,7 @@ def optimize_listing(
     ship = ship_for(new_price)
     net = net_profit(new_price, buy, fee, ship, other)
     # Belt and braces: never apply anything that doesn't clear the gate.
-    if net < required_profit(buy, settings.min_roi, settings.min_net_profit):
+    if net < required_profit(buy, min_roi, settings.min_net_profit):
         result.skipped = f"no cumple ROI a {new_price:,.0f} (neto {net:,.0f}) — sin cambios"
         return result
     economics = (
