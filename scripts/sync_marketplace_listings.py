@@ -40,7 +40,7 @@ Usage:
 from __future__ import annotations
 
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -78,6 +78,24 @@ VIABLE_STATUSES = {OpportunityStatus.APPROVED, OpportunityStatus.PROMISING}
 # job runs every 15 minutes, so 12 hours keeps those rows inside the one-day
 # window select_best_supplier trusts without fetching every store each run.
 OTHER_STORE_MAX_AGE = timedelta(hours=12)
+
+# How long a store may go without answering before its listings are paused.
+# 2026-12-30: Falabella and Homecenter answered 403 for a few minutes and one
+# run paused 39 listings that were in stock. At a run every 15 minutes this
+# takes about three failed runs in a row; the cost is that a product selling
+# out meanwhile stays on sale that much longer.
+UNREACHABLE_GRACE = timedelta(minutes=45)
+
+
+def within_unreachable_grace(source_product: SourceProduct, now: datetime) -> bool:
+    """Whether the last read the store did answer is recent enough to keep
+    trusting. Needs last_checked_at left alone on an unanswered check. Not
+    once it's marked out of stock: a listing and its catalog twin share this
+    row, and the pause of the first must reach the second."""
+    checked = source_product.last_checked_at
+    if not source_product.stock_available:
+        return False
+    return checked is not None and now - checked < UNREACHABLE_GRACE
 
 
 def refresh_other_stores(db, origin: SourceProduct) -> int:
@@ -118,7 +136,7 @@ def main() -> None:
     init_db()
     settings = get_settings()
     db = SessionLocal()
-    paused = unchanged = skipped = others_checked = 0
+    paused = unchanged = skipped = others_checked = unreachable_count = 0
     try:
         # Includes PAUSED, not just ACTIVE: a freshly created item's status
         # can be a transient value (e.g. "paused" pending MercadoLibre's
@@ -167,12 +185,19 @@ def main() -> None:
 
                 with adapter_cls() as source_adapter:
                     live = source_adapter.get_product(source_product.external_id)
+                    unreachable = live is None and source_adapter.store_unreachable
+
+                if unreachable and within_unreachable_grace(source_product, utcnow()):
+                    print(f"SIN RESPUESTA {label}: la tienda no respondió; se deja como está")
+                    unreachable_count += 1
+                    continue
 
                 reason = None
                 if live is None:
-                    # Gone, or a one-off fetch failure: unavailable as of this
-                    # check (the optimizer won't reactivate on an older read);
-                    # the next successful check restores it.
+                    # Gone, or the store has been silent past
+                    # UNREACHABLE_GRACE: unavailable as of this check (the
+                    # optimizer won't reactivate on an older read); the next
+                    # successful check restores it.
                     source_product.stock_available = False
                     source_product.last_checked_at = utcnow()
                     db.commit()
@@ -229,7 +254,7 @@ def main() -> None:
 
         print(
             f"\nPausadas: {paused}  Sin cambios: {unchanged}  Omitidas: {skipped}  "
-            f"Otras tiendas actualizadas: {others_checked}"
+            f"Sin respuesta: {unreachable_count}  Otras tiendas actualizadas: {others_checked}"
         )
     finally:
         db.close()

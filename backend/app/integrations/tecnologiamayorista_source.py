@@ -159,6 +159,7 @@ class TecnologiaMayoristaSourceAdapter(SourceAdapter):
         self._client.close()
 
     def _search(self, query: str, limit: int) -> list[dict[str, Any]]:
+        self.store_unreachable = False
         params = {
             "q": query,
             "resources[type]": "product",
@@ -175,6 +176,7 @@ class TecnologiaMayoristaSourceAdapter(SourceAdapter):
             return response.json()["resources"]["results"]["products"]
         except (httpx.HTTPError, KeyError, ValueError) as exc:
             logger.warning("%s search(%r) failed: %s", self.source_label, query, exc)
+            self.store_unreachable = True
             return []
 
     def _parse_result(self, item: dict[str, Any]) -> SourceProductInfo | None:

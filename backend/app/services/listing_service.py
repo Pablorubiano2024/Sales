@@ -144,14 +144,33 @@ def refresh_listing_status(
         return record
     listing = adapter.get_listing(record.external_id)
     if listing is not None:
-        record.status = _to_listing_status(listing.status)
+        raw = listing.raw or {}
+        if raw.get("status") == "under_review" and PAUSED_BY_SELLER in (
+            raw.get("sub_status") or []
+        ):
+            # Our pause already took; storing it as active made the stock
+            # check pause it again every 15 minutes (2026-12-30).
+            record.status = ListingStatus.PAUSED
+        else:
+            record.status = _to_listing_status(listing.status)
         db.commit()
         db.refresh(record)
     return record
 
 
+PAUSED_BY_SELLER = "paused_by_seller"
 WAITING_FOR_PATCH = "waiting_for_patch"
 PICTURE_DOWNLOAD_PENDING = "picture_download_pending"
+MIN_PICTURE_SIDE = 500
+
+
+def _has_usable_pictures(item: dict[str, Any]) -> bool:
+    """Every photo MercadoLibre holds for the item reaches its 500 px."""
+    sides = [
+        max((int(n) for n in re.findall(r"\d+", p.get("max_size") or "")), default=0)
+        for p in item.get("pictures") or []
+    ]
+    return bool(sides) and min(sides) >= MIN_PICTURE_SIDE
 
 
 def repair_stuck_pictures(
@@ -168,6 +187,10 @@ def repair_stuck_pictures(
     item: there it's waiting for a catalog decision, not photos (2026-11-01).
     A `paused` item with picture_download_pending alone is the same wait:
     three listings with too-small photos sat like that from 2026-11-24.
+    waiting_for_patch alone with good photos is a wait for something else:
+    on 2026-12-30 ten listings were waiting for us to verify MercadoLibre's
+    suggested catalog product, without the forewarning tag, and had their
+    photos re-sent every 15 minutes for days.
     Re-sends the source's current photos; True if it did."""
     if record.external_id is None or not image_urls:
         return False
@@ -179,6 +202,9 @@ def repair_stuck_pictures(
     # processing a new item's photos; on a paused one it has given up on them.
     gave_up = PICTURE_DOWNLOAD_PENDING in sub_status and status == "paused"
     if (WAITING_FOR_PATCH not in sub_status and not gave_up) or "catalog_forewarning" in tags:
+        return False
+    item = (listing.raw or {}) if listing else {}
+    if PICTURE_DOWNLOAD_PENDING not in sub_status and _has_usable_pictures(item):
         return False
     try:
         adapter.update_listing(record.external_id, pictures=[{"source": u} for u in image_urls])

@@ -179,6 +179,7 @@ class ImusaSourceAdapter(SourceAdapter):
         )
 
     def _search(self, params: dict[str, str], limit: int = 20) -> list[SourceProductInfo]:
+        self.store_unreachable = False
         try:
             response = self._client.get(
                 "/api/catalog_system/pub/products/search",
@@ -187,6 +188,7 @@ class ImusaSourceAdapter(SourceAdapter):
             response.raise_for_status()
         except httpx.HTTPError as exc:
             logger.warning("%s search failed (%r): %s", self.source_label, params, exc)
+            self.store_unreachable = True
             return []
 
         try:

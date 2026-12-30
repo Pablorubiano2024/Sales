@@ -250,6 +250,7 @@ class AlkostoSourceAdapter(SourceAdapter):
         return [p for p in products if p is not None]
 
     def get_product(self, external_id: str) -> SourceProductInfo | None:
+        self.store_unreachable = False
         try:
             # Any slug text works — the real site 301-redirects a bare id
             # to the canonical slug URL (see module docstring).
@@ -259,6 +260,7 @@ class AlkostoSourceAdapter(SourceAdapter):
             response.raise_for_status()
         except httpx.HTTPError as exc:
             logger.warning("%s get_product(%r) failed: %s", self.source_label, external_id, exc)
+            self.store_unreachable = True
             return None
 
         page = response.text

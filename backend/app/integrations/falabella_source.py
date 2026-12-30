@@ -294,6 +294,7 @@ class FalabellaSourceAdapter(SourceAdapter):
         return [p for p in products if p is not None]
 
     def get_product(self, external_id: str) -> SourceProductInfo | None:
+        self.store_unreachable = False
         try:
             response = self._client.get(f"/{self._path_prefix}/product/{external_id}")
             if response.status_code == 404:
@@ -301,6 +302,7 @@ class FalabellaSourceAdapter(SourceAdapter):
             response.raise_for_status()
         except httpx.HTTPError as exc:
             logger.warning("%s get_product('%s') failed: %s", self.source_label, external_id, exc)
+            self.store_unreachable = True
             return None
 
         data = _extract_next_data(response.text)
@@ -308,6 +310,7 @@ class FalabellaSourceAdapter(SourceAdapter):
             logger.warning(
                 "%s get_product('%s'): no __NEXT_DATA__ found", self.source_label, external_id
             )
+            self.store_unreachable = True  # a block page, not a product page
             return None
 
         product = data.get("props", {}).get("pageProps", {}).get("productData")

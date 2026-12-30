@@ -87,6 +87,11 @@ class SourceAdapter(ABC):
     #: (EAN/UPC) — lets publishing fill a required GTIN with real data.
     external_id_is_gtin: bool = False
 
+    #: Set by get_product when it returned None because the store didn't
+    #: answer (403, timeout, 5xx), not because the product is gone. False
+    #: is the safe default: callers then treat None as "not available".
+    store_unreachable: bool = False
+
     @abstractmethod
     def close(self) -> None:
         """Release any held resources (e.g. an HTTP client)."""

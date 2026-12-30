@@ -281,3 +281,58 @@ def test_listing_description_keeps_only_characters_mercadolibre_accepts() -> Non
     assert "- Impedancia: 32 ohmios" in text
     assert "- Marca: Sony® " in text
     text.encode("latin-1")
+
+
+@pytest.mark.parametrize(
+    ("sizes", "resent"),
+    [(["1200x1200", "920x668"], False), (["1200x1200", "292x292"], True), (["", ""], True)],
+)
+def test_repair_stuck_pictures_leaves_good_photos_alone(sizes: list[str], resent: bool) -> None:
+    adapter = _StubAdapter()
+    adapter.get_listing_result = MarketplaceListingInfo(
+        external_id="MCO999",
+        title="Test Widget",
+        price=Decimal("50000"),
+        currency="COP",
+        status="under_review",
+        raw={
+            "status": "under_review",
+            "sub_status": ["waiting_for_patch"],
+            "pictures": [{"max_size": s} for s in sizes],
+        },
+    )
+    record = MarketplaceProduct(external_id="MCO999", selling_price=Decimal("0"))
+
+    assert listing_service.repair_stuck_pictures(adapter, record, ["https://x/1.jpg"]) is resent
+
+
+@pytest.mark.parametrize(
+    ("sub_status", "expected"),
+    [
+        (["waiting_for_patch", "paused_by_seller"], ListingStatus.PAUSED),
+        (["waiting_for_patch"], ListingStatus.ACTIVE),
+    ],
+)
+def test_refresh_keeps_our_pause_on_an_item_under_review(
+    db_session: Session,
+    _product_and_marketplace: tuple[Product, Marketplace],
+    sub_status: list[str],
+    expected: ListingStatus,
+) -> None:
+    product, marketplace = _product_and_marketplace
+    adapter = _StubAdapter()
+    record = listing_service.publish_and_record(
+        db_session, adapter, product.id, marketplace.id, "Test Widget", Decimal("50000"), "COP"
+    )
+    adapter.get_listing_result = MarketplaceListingInfo(
+        external_id="MCO999",
+        title="Test Widget",
+        price=Decimal("50000"),
+        currency="COP",
+        status="under_review",
+        raw={"status": "under_review", "sub_status": sub_status},
+    )
+
+    listing_service.refresh_listing_status(db_session, adapter, record)
+
+    assert record.status == expected
