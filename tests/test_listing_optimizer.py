@@ -36,6 +36,7 @@ from backend.app.services.listing_optimizer import (
     should_opt_in_catalog,
     stays_paused_without_competitors,
     twin_paused_for_competitor,
+    voltage_conflict,
 )
 
 D = Decimal
@@ -525,3 +526,15 @@ def test_a_pause_for_a_competitor_holds_the_linked_twin_too(db_session: Session)
     # The record outlives the pause: once live again it holds nothing.
     listing_service.activate_listing(db_session, ml, catalog)
     assert not twin_paused_for_competitor(db_session, twin)
+
+
+def test_a_catalog_product_with_another_voltage_is_a_conflict() -> None:
+    def volts(value: str | None) -> dict:
+        return {"attributes": [{"id": "VOLTAGE", "value_name": value}] if value else []}
+
+    assert voltage_conflict(volts("220V"), volts("110V"))
+    assert voltage_conflict(volts("127 V"), volts("220V"))
+    assert not voltage_conflict(volts("110V"), volts("120V"))
+    assert not voltage_conflict(volts("220V"), volts("110V/220V"))
+    assert not voltage_conflict(volts(None), volts("110V"))
+    assert not voltage_conflict(volts("220V"), volts(None))

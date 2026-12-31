@@ -272,6 +272,21 @@ def catalog_matches(item: dict, catalog_product: dict) -> bool:
     return name_numbers(title) == name_numbers(name)
 
 
+def _voltage_ranges(attributes: list[dict] | None) -> set[str]:
+    """{"110"}, {"220"} or both, from "110V", "127 V", "110V/220V"..."""
+    volts = [int(n) for n in re.findall(r"\d+", _attr(attributes, "VOLTAGE") or "")]
+    return {"110" for v in volts if 100 <= v <= 130} | {"220" for v in volts if 200 <= v <= 240}
+
+
+def voltage_conflict(item: dict, catalog_product: dict) -> bool:
+    """Both state a voltage and none is shared. A catalog listing shows the
+    catalog's value and ignores ours: the Electrolux OE8GH oven (220V) was
+    on sale as 110V until a buyer asked (2026-12-31)."""
+    ours = _voltage_ranges(item.get("attributes"))
+    theirs = _voltage_ranges(catalog_product.get("attributes"))
+    return bool(ours and theirs) and not ours & theirs
+
+
 @dataclass
 class OptimizationResult:
     external_id: str
@@ -911,8 +926,11 @@ def optimize_listing(
                 has_sales=has_sales, net=net_now, min_net_profit=settings.min_net_profit
             ),
         )
-    can_opt_in = bool(catalog_product_id and same_product) and should_opt_in_catalog(
-        item, launch_mode=launch_mode
+    can_opt_in = (
+        catalog_product is not None
+        and same_product
+        and not voltage_conflict(item, catalog_product)
+        and should_opt_in_catalog(item, launch_mode=launch_mode)
     )
 
     if awaiting_catalog:
