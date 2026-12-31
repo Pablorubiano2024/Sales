@@ -49,7 +49,9 @@ same ROI-cleared price beats losing the listing. Switches back to normal
 mode on its own after those first sales. A forewarned item reactivated
 without opting in goes straight to `under_review` until it does
 (2026-11-01, Redmi Watch 6), and the opt-in brings it back
-(`awaits_catalog_opt_in`).
+(`awaits_catalog_opt_in`). MercadoLibre also does it without the tag: ten
+listings on 2026-12-31, known only by the reason in its infractions
+(`asks_to_verify_catalog`), matched with `same_model_as_catalog`.
 
 HANDLING TIME — every listing gets MercadoLibre's "tiempo de disponibilidad"
 (mercadolibre.HANDLING_TIME), whatever else is skipped below: the source
@@ -270,6 +272,60 @@ def catalog_matches(item: dict, catalog_product: dict) -> bool:
     if "catalog_forewarning" in (item.get("tags") or []):
         return name_numbers(name) <= name_numbers(title)
     return name_numbers(title) == name_numbers(name)
+
+
+_COLOR_SYNONYMS = {"plata": "gris", "plateado": "gris", "silver": "gris"}
+_CATALOG_MODEL_IDS = ("MODEL", "ALPHANUMERIC_MODEL", "DETAILED_MODEL")
+
+
+def _is_code_with_suffix(code: str, longer: str) -> bool:
+    """ "BCD702C1" and "BCD702C1-B3": the same model code plus a separated
+    region or pack suffix. Not "RW-40AW" and "RW-40AW1", where the extra
+    character may be another version."""
+    code, longer = code.strip().lower(), longer.strip().lower()
+    return (
+        len(code) >= 5
+        and any(ch.isdigit() for ch in code)
+        and longer.startswith(code)
+        and longer[len(code) : len(code) + 1] in ("-", ".", "/")
+    )
+
+
+def same_model_as_catalog(item: dict, catalog_product: dict) -> bool:
+    """Is it our product, for a listing MercadoLibre keeps inactive until
+    we verify the catalog product it suggests? Wider than catalog_matches,
+    which rejected 8 of 8 on 2026-12-31 over how the model is written: the
+    same code with a suffix ("RS 195-U" / "RS 195"), or the catalog's
+    commercial name in our title ("GO + PLAY 3" / "Go Play 3") with the
+    same variant words. Same brand always, and no stated color apart."""
+    ours, theirs = item.get("attributes"), catalog_product.get("attributes")
+    brand = _normalize(_attr(ours, "BRAND"))
+    if not brand or brand != _normalize(_attr(theirs, "BRAND")):
+        return False
+    colors = [_normalize(_attr(attributes, "COLOR")) for attributes in (ours, theirs)]
+    if all(colors) and len({_COLOR_SYNONYMS.get(c, c) for c in colors}) > 1:
+        return False
+    our_model = _attr(ours, "MODEL") or ""
+    title, name = item.get("title"), catalog_product.get("name")
+    for attr_id in _CATALOG_MODEL_IDS:
+        model = _attr(theirs, attr_id) or ""
+        key = _normalize(model)
+        if not key:
+            continue
+        if (
+            key == _normalize(our_model)
+            or _is_code_with_suffix(model, our_model)
+            or _is_code_with_suffix(our_model, model)
+        ):
+            return True
+        if (
+            len(key) >= 5
+            and any(ch.isdigit() for ch in key)
+            and key in _normalize(title)
+            and name_variants(title) == name_variants(name)
+        ):
+            return True
+    return False
 
 
 def _voltage_ranges(attributes: list[dict] | None) -> set[str]:
@@ -801,7 +857,11 @@ def optimize_listing(
         return OptimizationResult(listing.external_id, "?", skipped="no existe en MercadoLibre")
     item = info.raw
     result = OptimizationResult(listing.external_id, item.get("title", "")[:50])
-    awaiting_catalog = awaits_catalog_opt_in(item)
+    awaiting_catalog = awaits_catalog_opt_in(item) or (
+        item.get("status") == "under_review"
+        and "waiting_for_patch" in (item.get("sub_status") or [])
+        and ml.asks_to_verify_catalog(listing.external_id)
+    )
     if item.get("status") not in ("active", "paused") and not awaiting_catalog:
         result.skipped = f"estado real '{item.get('status')}'"
         return result
@@ -856,7 +916,10 @@ def optimize_listing(
 
     catalog_product_id = item.get("catalog_product_id")
     catalog_product = ml.get_catalog_product(catalog_product_id) if catalog_product_id else None
-    same_product = catalog_product is not None and catalog_matches(item, catalog_product)
+    same_product = catalog_product is not None and (
+        catalog_matches(item, catalog_product)
+        or (awaiting_catalog and same_model_as_catalog(item, catalog_product))
+    )
     known_catalogs = {
         m.catalog_product_id
         for m in db.query(ListingCatalogMatch).filter_by(marketplace_product_id=listing.id)
@@ -929,12 +992,20 @@ def optimize_listing(
     can_opt_in = (
         catalog_product is not None
         and same_product
+        and catalog_product.get("status") != "inactive"
         and not voltage_conflict(item, catalog_product)
         and should_opt_in_catalog(item, launch_mode=launch_mode)
     )
 
     if awaiting_catalog:
         blocker = catalog_rescue_blocker(decision, current, floor, can_opt_in=can_opt_in)
+        pause = db.query(ListingPause).filter_by(marketplace_product_id=listing.id).first()
+        if (
+            pause is not None
+            and pause.for_competitor
+            and listing_service.PAUSED_BY_SELLER in (item.get("sub_status") or [])
+        ):
+            blocker = blocker or "la pausamos por un competidor más barato"
         if blocker:
             result.skipped = f"en revisión, espera catálogo: {blocker}"
             return result

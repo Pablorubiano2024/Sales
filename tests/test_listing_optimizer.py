@@ -32,6 +32,7 @@ from backend.app.services.listing_optimizer import (
     reactivation_blocker,
     round_price_down,
     round_price_up,
+    same_model_as_catalog,
     shipping_blocker,
     should_opt_in_catalog,
     stays_paused_without_competitors,
@@ -538,3 +539,31 @@ def test_a_catalog_product_with_another_voltage_is_a_conflict() -> None:
     assert not voltage_conflict(volts("220V"), volts("110V/220V"))
     assert not voltage_conflict(volts(None), volts("110V"))
     assert not voltage_conflict(volts("220V"), volts(None))
+
+
+def _suggested(name: str, brand: str, **attributes: str) -> dict:
+    values = {"BRAND": brand, **attributes}
+    return {"name": name, "attributes": [{"id": k, "value_name": v} for k, v in values.items()]}
+
+
+def test_same_model_written_another_way_is_the_catalog_product() -> None:
+    sennheiser = _item("Audífonos De Diadema Sennheiser", "Sennheiser", "RS 195-U")
+    assert same_model_as_catalog(sennheiser, _suggested("Rs 195", "Sennheiser", MODEL="RS 195"))
+    drill = _item("Taladro Inalámbrico 20v", "Black+Decker", "BCD702C1-B3")
+    assert same_model_as_catalog(drill, _suggested("Max Bcd702", "Black+Decker", MODEL="BCD702C1"))
+    speaker = _item("Parlante Harman Kardon Go Play 3 160w", "Harman Kardon", "HKGOPLAY3BLKAM")
+    go_play = _suggested("Go + Play 3 160w", "Harman Kardon", MODEL="GO + PLAY 3")
+    assert same_model_as_catalog(speaker, go_play)
+
+
+def test_another_version_brand_or_color_is_not_the_catalog_product() -> None:
+    fan = _item("Ventilador De Pared Recco Rw-40aw", "Recco", "RW-40AW")
+    assert not same_model_as_catalog(fan, _suggested("Ventilador", "Recco", MODEL="RW-40AW1"))
+    lite = _item("Xiaomi Redmi Watch 6 Lite", "Xiaomi", "M2420W1")
+    plain = _suggested("Redmi Watch 6", "Xiaomi", MODEL="Redmi Watch 6")
+    assert not same_model_as_catalog(lite, plain)
+    drill = _item("Taladro", "Black+Decker", "BCD702C1-B3")
+    assert not same_model_as_catalog(drill, _suggested("Taladro", "Bosch", MODEL="BCD702C1"))
+    drill["attributes"].append({"id": "COLOR", "value_name": "Negro"})
+    orange = _suggested("Taladro", "Black+Decker", MODEL="BCD702C1", COLOR="Naranja")
+    assert not same_model_as_catalog(drill, orange)

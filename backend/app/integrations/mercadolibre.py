@@ -530,6 +530,22 @@ class MercadoLibreAdapter(MarketplaceAdapter):
         data: dict[str, Any] = response.json()
         return data
 
+    def asks_to_verify_catalog(self, external_id: str) -> bool:
+        """Is the item's latest infraction "Verifica el producto de catálogo
+        que te sugerimos"? GET /moderations/infractions/{user_id} filtered
+        by related_item_id, newest first (verified live 2026-12-31). False
+        when it can't be read: nothing is joined on a guess."""
+        response = self._client.get(
+            f"/moderations/infractions/{self._user_id}",
+            headers=self._auth_headers(),
+            params={"related_item_id": external_id},
+        )
+        if response.status_code != 200:
+            logger.warning("infractions of %s failed: %s", external_id, response.text)
+            return False
+        infractions = response.json().get("infractions") or []
+        return bool(infractions) and infractions[0].get("filter_subgroup") == "CATALOG"
+
     def get_free_shipping_cost(
         self, item: dict[str, Any], price: Decimal, listing_type_id: str
     ) -> Decimal | None:
